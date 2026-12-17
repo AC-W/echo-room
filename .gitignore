@@ -1,0 +1,38 @@
+# Unity: generated folders
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+
+# Our player build output and build logs
+/[Bb]uild/
+/[Bb]uilds/
+*.log
+
+# IDE / OS clutter
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.sln
+*.suo
+*.user
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+Thumbs.db
+.DS_Store
+
+# Crash reports
+sysinfo.txt
+crashlytics-build.properties
