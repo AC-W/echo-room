@@ -34,17 +34,14 @@ public partial class EchoGame : MonoBehaviour
     const float LifetimePerVolume = 3.0f;     // ...plus this much more at full volume
 
     // ---- Voice ----
-    const float VoiceInterval = 0.14f;        // while talking, a new wave this often
     const float FullVolumeRms = 0.12f;        // mic RMS (after sensitivity) that counts as volume 1
-    const float QuietestVoiceVolume = 0.18f;  // any detected voice reaches at least ~2.2 m
-    const float MinTrigger = 0.006f;          // lowest mic RMS that counts as "making a sound"
+    const int MicBlock = 256;                 // mic loudness is measured in ~6 ms blocks, so a sharp click isn't averaged away
 
     // ---- Voice stamina ----
     // Using your voice drains stamina; resting it (staying quiet) refills it.
     // The loudest wave you can make shrinks as stamina falls.
     const float StaminaDrainBase = 0.10f;      // per second of voice...
     const float StaminaDrainPerVolume = 0.25f; // ...plus this much more at full volume (≈3 s of shouting, ≈5 s of talking)
-    const float StaminaRestDelay = 1.0f;       // seconds of silence before it starts to recover
     const float StaminaRecoverRate = 0.2f;     // per second (≈5 s from empty to full)
     const float MinVolumeCap = 0.1f;           // loudest wave possible when almost out of stamina
 
@@ -56,7 +53,6 @@ public partial class EchoGame : MonoBehaviour
     const float StrideLength = 0.45f;         // metres walked per footstep
     const float BumpVolume = 0.32f;
     const float DoorVolume = 0.22f;
-    const float CaneTapVolume = 0.45f;
 
     // ---- Movement (slow and careful) ----
     const float WalkSpeed = 1.0f;             // m/s
@@ -94,17 +90,19 @@ public partial class EchoGame : MonoBehaviour
     bool micOk;
     string micName = "";
     AudioClip micClip;
-    readonly float[] micBuf = new float[1024];
-    float micLevel, noiseFloor = 0.004f, triggerLevel = 0.01f;
-    float micSensitivity = 1f;  // - / = keys
+    float[] micBuf = new float[1024];
+    float micLevel;
+    int micReadPos;
+    float[] micChunk = new float[4096];
+    float micSensitivity = DefaultMicSensitivity;  // loaded from the saved setting at startup; - / = keys in game, or the settings page
     float voiceTimer, voicePeak, shownVolume;
-    float stamina = 1f, lastVoiceTime = -10f;
+    float voicePulseInterval = DefaultVoicePulseInterval;  // seconds between voice waves (settings page); loaded at startup
+    float stamina = 1f;
     int sfxCount; string lastSfx = "";  // for the self-test
     int soundsMade;
     bool impactSeen; Vector3 firstImpactPos;
     string lastBumpName = "";
     Collider lastContactCollider;
-    float micMuteUntil;   // ignore the mic while the game's own sounds play (so speakers don't trigger it)
 
     float startTime;
     GUIStyle textStyle, smallStyle, promptStyle;
@@ -126,11 +124,16 @@ public partial class EchoGame : MonoBehaviour
 
         surfaceMat = Resources.Load<Material>("EchoSurface");
         SoundFx.Build();
+        micSensitivity = SavedMicSensitivity;
+        voicePulseInterval = SavedVoicePulseInterval;
         Shader.SetGlobalFloat("_EchoAmbient", 0f);   // pitch black (the meadow turns on a little moonlight)
+        if (LitTest) Shader.SetGlobalFloat("_EchoAmbient", 1.5f);   // testing: see the world without sound
         Shader.SetGlobalFloat("_EchoCozy", 0f);
+        Shader.SetGlobalFloat("_RainActive", 0f);   // the meadow switches raindrop splashes on
 
         // Which world: from the command line (-house / -meadow; tests default to the house), else the title menu
         var args = System.Environment.GetCommandLineArgs();
+        HandleCoopArgs();
         if (Mode == null)
         {
             if (System.Array.IndexOf(args, "-meadow") >= 0) Mode = "meadow";
@@ -297,7 +300,6 @@ public partial class EchoGame : MonoBehaviour
         lastSfx = clip.name;
         float len = clip.length / src.pitch;
         Destroy(go, len + 0.1f);
-        if (muteMic) micMuteUntil = Mathf.Max(micMuteUntil, Time.time + len + 0.08f);
     }
 
     /// Called by thrown / knocked objects when they hit something.
@@ -400,6 +402,8 @@ public partial class EchoGame : MonoBehaviour
 
     Transform Box(Transform parent, Vector3 pos, Vector3 scale, Vector3 euler = default) => Prim(PrimitiveType.Cube, parent, pos, scale, null, euler);
     Transform Cyl(Transform parent, Vector3 pos, Vector3 scale) => Prim(PrimitiveType.Cylinder, parent, pos, scale);
+
+    static bool LitTest => System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-lit") >= 0;   // "-lit": dim light everywhere, for looking at the models
 
     Transform Group(string name, Vector3 pos, float yawDeg, Vector3 extraEuler = default)
     {
@@ -551,7 +555,7 @@ public partial class EchoGame : MonoBehaviour
         BuildBathroom();
         BuildStudy();
 
-        SpawnCat(new Vector3(-1.5f, 0.02f, -3.5f));
+        if (CatEnabled && !CoopActive) SpawnCat(new Vector3(-1.5f, 0.02f, -3.5f));
     }
 
     void BuildLivingRoom()
@@ -583,6 +587,7 @@ public partial class EchoGame : MonoBehaviour
         Box(sofa, new Vector3(0, 0.7f, -0.38f), new Vector3(2.2f, 0.5f, 0.18f));
         Box(sofa, new Vector3(-1.0f, 0.3f, 0), new Vector3(0.2f, 0.6f, 0.9f));
         Box(sofa, new Vector3(1.0f, 0.3f, 0), new Vector3(0.2f, 0.6f, 0.9f));
+        Dress(sofa, "couch");
         SpawnProp("cushion", PrimitiveType.Cube, new Vector3(-2.5f, 0.52f, -6.4f), new Vector3(0.4f, 0.14f, 0.4f), 0.3f);
 
         // Floor lamp (tips over easily)
@@ -593,6 +598,12 @@ public partial class EchoGame : MonoBehaviour
         Cyl(lamp, new Vector3(0, 1.69f, 0), new Vector3(0.35f, 0.12f, 0.35f));
 
         SpawnProp("cardboard box", PrimitiveType.Cube, new Vector3(-7.4f, 0.2f, -5.6f), Vector3.one * 0.4f, 1.2f, new Vector3(0, 25, 0));
+
+        // A dried-out plant in the corner (tips over if you walk into it)
+        var plant = Group("Plant", new Vector3(-8.35f, 0, -4.4f), 30);
+        Furnish(plant, 6f);
+        Cyl(plant, new Vector3(0, 0.4f, 0), new Vector3(0.45f, 0.4f, 0.45f));
+        Dress(plant, "vase");
     }
 
     void BuildKitchen()
@@ -601,8 +612,9 @@ public partial class EchoGame : MonoBehaviour
         Box(null, new Vector3(5f, 0.45f, -6.64f), new Vector3(7.6f, 0.9f, 0.6f));
         Box(null, new Vector3(8.64f, 0.45f, -4.0f), new Vector3(0.6f, 0.9f, 4.6f));
         Box(null, new Vector3(5f, 1.95f, -6.76f), new Vector3(4f, 0.7f, 0.35f));
-        Box(null, new Vector3(8.55f, 0.95f, -0.9f), new Vector3(0.8f, 1.9f, 0.75f));
-        Box(null, new Vector3(8.14f, 1.3f, -0.9f), new Vector3(0.02f, 0.03f, 0.7f));   // fridge door line
+        var fridge = Group("Fridge", new Vector3(8.55f, 0, -0.9f), -90);   // stays put (no physics): door faces the room
+        Box(fridge, new Vector3(0, 0.95f, 0), new Vector3(0.75f, 1.9f, 0.8f));
+        Dress(fridge, "fridge");
         foreach (var dx in new[] { -0.2f, 0.2f })                                          // stove burners
             foreach (var dz in new[] { -0.13f, 0.13f })
                 Cyl(null, new Vector3(3.5f + dx, 0.905f, -6.64f + dz), new Vector3(0.16f, 0.005f, 0.16f));
@@ -649,6 +661,7 @@ public partial class EchoGame : MonoBehaviour
         Box(bed, new Vector3(0, 0.2f, 0), new Vector3(1.6f, 0.4f, 2.05f));                  // frame
         Box(bed, new Vector3(0, 0.5f, -0.02f), new Vector3(1.5f, 0.2f, 1.95f));             // mattress
         Box(bed, new Vector3(0, 0.7f, 0.99f), new Vector3(1.6f, 1.4f, 0.08f));              // headboard
+        Dress(bed, "mattress");
         SpawnProp("pillow", PrimitiveType.Cube, new Vector3(-6f, 0.67f, 6.45f), new Vector3(0.6f, 0.12f, 0.35f), 0.3f);
         var stand = Group("Nightstand", new Vector3(-7.25f, 0, 6.6f), 0);
         Furnish(stand, 8f);
@@ -660,7 +673,7 @@ public partial class EchoGame : MonoBehaviour
         Box(wardrobe, new Vector3(0.31f, 1.0f, 0), new Vector3(0.02f, 1.9f, 0.02f));
 
         // Something standing in the corner... (it wakes up after a while)
-        SpawnMonster(new Vector3(-2.6f, 0.02f, 6.4f), 220f);
+        if (MonsterEnabled && !CoopActive) SpawnMonster(new Vector3(-2.6f, 0.02f, 6.4f), 220f);
     }
 
     void BuildBathroom()
@@ -705,6 +718,7 @@ public partial class EchoGame : MonoBehaviour
             foreach (var lz in new[] { -0.2f, 0.2f })
                 Box(c, new Vector3(lx, 0.22f, lz), new Vector3(0.04f, 0.45f, 0.04f));
         Box(c, new Vector3(0, 0.75f, -0.21f), new Vector3(0.45f, 0.55f, 0.04f));
+        Dress(c, "chair");
     }
 
     void BuildBookshelf(Transform shelf, int seed)
@@ -727,6 +741,7 @@ public partial class EchoGame : MonoBehaviour
                 x += w + 0.01f;
             }
         }
+        Dress(shelf, "shelf");
     }
 
     // ================================================================== player
@@ -807,7 +822,7 @@ public partial class EchoGame : MonoBehaviour
 
         // Furniture thuds (and then scrapes by itself as it slides); walls and fixtures thud deeper
         PlaySfx(furniture != null ? SoundFx.FurnitureThud : SoundFx.WallThud, at, 0.9f);
-        MakeSound(at, BumpVolume);
+        PlayerSound(at, BumpVolume);
     }
 
     // ================================================================== interaction
@@ -850,13 +865,13 @@ public partial class EchoGame : MonoBehaviour
                 if (door.locked)
                 {
                     PlaySfx(SoundFx.Rattle, knob, 0.7f);
-                    MakeSound(at, DoorVolume + 0.1f);
+                    PlayerSound(at, DoorVolume + 0.1f);
                 }
                 else
                 {
                     door.Toggle(body.transform.position);
                     PlaySfx(SoundFx.Creak, knob, 0.5f, 0.12f);
-                    MakeSound(at, DoorVolume);
+                    PlayerSound(at, DoorVolume);
                 }
             }
             return;
@@ -937,18 +952,46 @@ public partial class EchoGame : MonoBehaviour
         Microphone.GetDeviceCaps(null, out int minF, out int maxF);
         int freq = maxF == 0 ? 44100 : Mathf.Clamp(44100, minF, maxF);
         micClip = Microphone.Start(null, true, 1, freq);
+        micReadPos = 0;
         micOk = micClip != null;
     }
 
+    /// Loudness of everything the mic recorded since the last call: the RMS of the loudest ~6 ms block,
+    /// so every sample is looked at (nothing slips between frames) and a sharp click counts at full strength.
     float ReadMicLevel()
     {
         int pos = Microphone.GetPosition(null);
-        if (pos <= 0) return 0f;
-        int offset = (pos - micBuf.Length + micClip.samples) % micClip.samples;
-        micClip.GetData(micBuf, offset);
-        float sum = 0f;
-        for (int i = 0; i < micBuf.Length; i++) sum += micBuf[i] * micBuf[i];
-        return Mathf.Sqrt(sum / micBuf.Length);
+        if (pos < 0 || micClip == null) return 0f;
+        int total = micClip.samples;
+        int n = (pos - micReadPos + total) % total;
+        if (n == 0) return 0f;
+        if (n > micChunk.Length) { micReadPos = (pos - micChunk.Length + total) % total; n = micChunk.Length; }   // long hitch: newest samples only
+        if (micReadPos + n <= total)
+            ReadMicSamples(micReadPos, n, 0);
+        else
+        {
+            int first = total - micReadPos;   // wraps around the end of the looping clip
+            ReadMicSamples(micReadPos, first, 0);
+            ReadMicSamples(0, n - first, first);
+        }
+        micReadPos = pos;
+
+        float loudest = 0f;
+        for (int b = 0; b < n; b += MicBlock)
+        {
+            int end = Mathf.Min(n, b + MicBlock);
+            float sum = 0f;
+            for (int i = b; i < end; i++) sum += micChunk[i] * micChunk[i];
+            loudest = Mathf.Max(loudest, Mathf.Sqrt(sum / (end - b)));
+        }
+        return loudest;
+    }
+
+    void ReadMicSamples(int from, int count, int into)
+    {
+        if (micBuf.Length < count) micBuf = new float[count];
+        micClip.GetData(micBuf, from);
+        System.Array.Copy(micBuf, 0, micChunk, into, count);
     }
 
     // ================================================================== loop
@@ -957,9 +1000,20 @@ public partial class EchoGame : MonoBehaviour
     {
         Shader.SetGlobalFloat("_EchoNow", Time.time);
 
-        if (Input.GetKeyDown(KeyCode.Escape) && !selfTesting) Application.Quit();
+        if (Input.GetKeyDown(KeyCode.Escape) && !selfTesting)
+        {
+            if (inSettings) { inSettings = false; return; }   // Esc on the settings page goes back to the title menu
+            if (inCoopPage) { if (typingAddress) typingAddress = false; else inCoopPage = false; return; }
+            Application.Quit();
+        }
+        if (FollowHost()) return;   // co-op: off to the host's world
+        UpdateCoop();
         if (inMenu)
         {
+            if (inSettings) { UpdateSettings(); return; }
+            if (inCoopPage) { UpdateCoopPage(); return; }
+            if (Input.GetKeyDown(KeyCode.Alpha3) || Input.GetKeyDown(KeyCode.Keypad3)) { OpenSettings(); return; }
+            if (Input.GetKeyDown(KeyCode.Alpha4) || Input.GetKeyDown(KeyCode.Keypad4)) { OpenCoopPage(); return; }
             if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Keypad1)) GoTo("house");
             if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2)) GoTo("meadow");
             return;
@@ -1000,7 +1054,7 @@ public partial class EchoGame : MonoBehaviour
                 leftFoot = !leftFoot;
                 var foot = Feet + body.transform.right * (leftFoot ? -0.12f : 0.12f);
                 PlaySfx(StepClip(foot), foot, FootstepGain, 0.08f);
-                MakeSound(foot, FootstepVolume);
+                PlayerSound(foot, FootstepVolume);
             }
         }
 
@@ -1015,59 +1069,30 @@ public partial class EchoGame : MonoBehaviour
         if (Mode == "meadow") UpdateMeadow();
 
         // Mic sensitivity: - / =
-        if (Input.GetKeyDown(KeyCode.Minus)) micSensitivity = Mathf.Max(0.25f, micSensitivity / 1.25f);
-        if (Input.GetKeyDown(KeyCode.Equals)) micSensitivity = Mathf.Min(16f, micSensitivity * 1.25f);
+        if (Input.GetKeyDown(KeyCode.Minus)) micSensitivity = SavedMicSensitivity = micSensitivity / 1.25f;
+        if (Input.GetKeyDown(KeyCode.Equals)) micSensitivity = SavedMicSensitivity = micSensitivity * 1.25f;
 
-        // Voice: volume = QuietestVoiceVolume + (linear in mic loudness), so even a soft voice shows something.
-        // The mic is ignored while the game's own sounds are playing.
+        // Voice: no threshold. Whatever the mic hears (scaled by sensitivity) counts, however faint or short.
         shownVolume = Mathf.MoveTowards(shownVolume, 0f, Time.deltaTime * 0.8f);
         bool voicing = false;
         float rawVolume = 0f;
         if (micOk)
         {
             micLevel = ReadMicLevel();
-            triggerLevel = Mathf.Max(MinTrigger / micSensitivity, noiseFloor * 1.8f + 0.002f);
-            if (Time.time >= micMuteUntil)
-            {
-                if (micLevel >= triggerLevel)
-                {
-                    // Steady background noise (fans, hum) slowly becomes the new floor; speech comes and goes.
-                    noiseFloor = Mathf.Lerp(noiseFloor, micLevel, Time.deltaTime * 0.03f);
-                    aboveTriggerTime += Time.deltaTime;
-                    if (aboveTriggerTime >= 0.08f)   // ignore clicks and short noise spikes
-                    {
-                        voicing = true;
-                        float loud = (micLevel - triggerLevel) * micSensitivity / FullVolumeRms;
-                        rawVolume = Mathf.Clamp01(QuietestVoiceVolume + loud * (1f - QuietestVoiceVolume));
-                    }
-                }
-                else
-                {
-                    aboveTriggerTime = 0f;
-                    noiseFloor = Mathf.Lerp(noiseFloor, micLevel, Time.deltaTime * 0.8f);
-                }
-            }
+            rawVolume = Mathf.Clamp01(micLevel * micSensitivity / FullVolumeRms);
+            voicing = rawVolume > 0f;
             if (voicing) micVoiceFrames++;
             micFrames++;
         }
         if (Time.time < testVoiceUntil) { voicing = true; rawVolume = testVoiceVolume; }
         ProcessVoice(voicing, rawVolume, Time.deltaTime);
 
-        // Tap your cane on the floor ahead of you (no stamina cost)
-        bool click = Input.GetMouseButtonDown(0) && held == null;
-        if (Input.GetKeyDown(KeyCode.Space) || (click && prompt == ""))
-        {
-            var tip = Feet + body.transform.forward * 0.6f;
-            PlaySfx(SoundFx.CaneTap, tip, 0.6f);
-            MakeSound(tip, CaneTapVolume);
-        }
     }
 
     // ================================================================== voice stamina
 
     float testVoiceUntil, testVoiceVolume;  // self-test only
     int micVoiceFrames, micFrames;          // self-test only
-    float aboveTriggerTime;
     bool exhausted;
 
     /// The loudest wave your voice can currently make.
@@ -1077,30 +1102,34 @@ public partial class EchoGame : MonoBehaviour
     {
         if (exhausted && stamina >= 0.2f) exhausted = false;
 
-        if (!voicing || exhausted)
-        {
-            voicePeak = 0f;
-            voiceTimer = VoiceInterval; // next wave fires as soon as you speak
-            if (voicing) lastVoiceTime = Time.time;  // straining an exhausted voice doesn't let it rest
-            else if (Time.time - lastVoiceTime > StaminaRestDelay)
-                stamina = Mathf.Min(1f, stamina + StaminaRecoverRate * dt);
-            return;
-        }
+        // Stamina: with no threshold the mic always hears something, so it's a balance rather than talk-vs-rest:
+        // quiet sounds let it recover, loud ones drain it (shouting empties it in ~3 s, as before).
+        float v = voicing ? rawVolume : 0f;
+        float rate = StaminaRecoverRate * (1f - v) - (StaminaDrainBase + StaminaDrainPerVolume) * v;
+        stamina = Mathf.Clamp01(stamina + rate * dt);
+        if (stamina <= 0.01f) exhausted = true;
+        if (voicing && !exhausted) voicePeak = Mathf.Max(voicePeak, Mathf.Min(rawVolume, VolumeCap));   // loudest moment since the last pulse
 
-        lastVoiceTime = Time.time;
-        stamina = Mathf.Max(0f, stamina - (StaminaDrainBase + StaminaDrainPerVolume * rawVolume) * dt);
-        if (stamina <= 0.01f) { exhausted = true; return; }
-
-        float volume = Mathf.Min(rawVolume, VolumeCap);
-        voicePeak = Mathf.Max(voicePeak, volume);
+        // A steady pulse: every voicePulseInterval seconds, one wave as loud as the loudest voice since the last one
+        // (nothing shows if you were quiet the whole time).
         voiceTimer += dt;
-        if (voiceTimer >= VoiceInterval)
+        if (voiceTimer >= voicePulseInterval)
         {
             voiceTimer = 0f;
-            MakeSound(Feet, voicePeak);
-            shownVolume = Mathf.Max(shownVolume, voicePeak);
+            if (voicePeak > 0f)
+            {
+                PlayerSound(Feet, voicePeak);
+                shownVolume = Mathf.Max(shownVolume, voicePeak);
+            }
             voicePeak = 0f;
         }
+    }
+
+    /// No colour anywhere: on-screen text and bars are grey too (same weighting as the shaders).
+    static Color Gray(float r, float g, float b, float a = 1f)
+    {
+        float l = 0.299f * r + 0.587f * g + 0.114f * b;
+        return new Color(l, l, l, a);
     }
 
     void OnGUI()
@@ -1112,30 +1141,37 @@ public partial class EchoGame : MonoBehaviour
             promptStyle = new GUIStyle(GUI.skin.label) { fontSize = 16, alignment = TextAnchor.MiddleCenter };
         }
         if (Escaped) { OnGUIEscape(); return; }   // the win screen covers everything
-        if (inMenu) { OnGUIMenu(); return; }
+        if (inMenu)
+        {
+            if (inSettings) OnGUISettings();
+            else if (inCoopPage) OnGUICoopPage();
+            else { OnGUIMenu(); OnGUICoopHud(); }
+            return;
+        }
+        OnGUICoopHud();
 
         float t = Time.time - startTime;
         float a = Mathf.Clamp01(1f - (t - 8f) / 2f) * 0.75f;
         if (a > 0f && Mode == "meadow")
         {
-            textStyle.normal.textColor = new Color(1f, 0.92f, 0.78f, a);
+            textStyle.normal.textColor = Gray(1f, 0.92f, 0.78f, a);
             GUI.Label(new Rect(0, Screen.height * 0.6f, Screen.width, 160),
                 "A warm summer night.\nYour voice, your footsteps, the birds and the rain show you the world.\nFollow the stepping stones around the pond, or wander off among the trees.\n\n" +
-                "WASD walk  •  Mouse look  •  Space tap cane  •  E pet the cat / pick things up  •  Tab menu  •  Esc quit",
+                "WASD walk  •  Mouse look  •  E pet the cat / pick things up  •  Tab menu  •  Esc quit",
                 textStyle);
         }
         else if (a > 0f)
         {
-            textStyle.normal.textColor = new Color(0.7f, 0.85f, 1f, a);
+            textStyle.normal.textColor = Gray(0.7f, 0.85f, 1f, a);
             GUI.Label(new Rect(0, Screen.height * 0.6f, Screen.width, 160),
                 "You are blind.\nSound is the only way to see — your voice, your footsteps, whatever you bump into or throw.\nThere is a radio on the table. Carry it, and scroll to turn it up or down.\nSomething else in this house hunts by sound. When it runs, it flickers.\nFind the way out: through the door at the end of the hallway, and all the way across the building.\n\n" +
-                "WASD walk  •  Mouse look  •  E open doors / pick up  •  Left click throw  •  Scroll radio volume  •  Space tap cane  •  Tab menu  •  Esc quit",
+                "WASD walk  •  Mouse look  •  E open doors / pick up  •  Left click throw  •  Scroll radio volume  •  Tab menu  •  Esc quit",
                 textStyle);
         }
 
         if (prompt != "")
         {
-            promptStyle.normal.textColor = new Color(0.75f, 0.9f, 1f, 0.55f);
+            promptStyle.normal.textColor = Gray(0.75f, 0.9f, 1f, 0.55f);
             GUI.Label(new Rect(0, Screen.height * 0.55f, Screen.width, 30), prompt, promptStyle);
         }
 
@@ -1143,12 +1179,12 @@ public partial class EchoGame : MonoBehaviour
         {
             float bw = 260, bh = 5, bx = (Screen.width - bw) / 2, by = Screen.height - 46;
             var old = GUI.color;
-            GUI.color = new Color(1, 1, 1, 0.12f);
+            GUI.color = Gray(1, 1, 1, 0.12f);
             GUI.DrawTexture(new Rect(bx, by, bw, bh), Texture2D.whiteTexture);
-            GUI.color = exhausted ? new Color(1f, 0.35f, 0.3f, 0.7f) : new Color(0.55f, 0.85f, 1f, 0.55f);
+            GUI.color = exhausted ? Gray(1f, 0.35f, 0.3f, 0.7f) : Gray(0.55f, 0.85f, 1f, 0.55f);
             GUI.DrawTexture(new Rect(bx, by, bw * stamina, bh), Texture2D.whiteTexture);
             GUI.color = old;
-            promptStyle.normal.textColor = exhausted ? new Color(1f, 0.5f, 0.45f, 0.7f) : new Color(0.75f, 0.9f, 1f, 0.35f);
+            promptStyle.normal.textColor = exhausted ? Gray(1f, 0.5f, 0.45f, 0.7f) : Gray(0.75f, 0.9f, 1f, 0.35f);
             GUI.Label(new Rect(0, by - 24, Screen.width, 20),
                 exhausted ? "voice exhausted — stay quiet to recover" : $"voice   (max reach {RangeAtFullVolume * VolumeCap:0.0} m)",
                 promptStyle);
@@ -1157,20 +1193,18 @@ public partial class EchoGame : MonoBehaviour
         OnGUICaught();
         // Small mic readout (debug for the proof of concept)
         float x = 16, y = Screen.height - 34, w = 180, h = 6;
-        smallStyle.normal.textColor = new Color(1, 1, 1, 0.35f);
+        smallStyle.normal.textColor = Gray(1, 1, 1, 0.35f);
         GUI.Label(new Rect(x, y - 20, 1100, 20), micOk
-            ? $"Mic: {micName}   sensitivity x{micSensitivity:0.00} (- / =)   voice {shownVolume * 100f:0}%  →  reach {RangeAtFullVolume * shownVolume:0.0} m{(occlusion ? "" : "   [no occlusion]")}"
-            : "No microphone found — use Space to tap your cane", smallStyle);
+            ? $"Mic: {micName}   sensitivity x{micSensitivity:0.00} (- / =)   pulse every {voicePulseInterval:0.0} s   voice {shownVolume * 100f:0}%  →  reach {RangeAtFullVolume * shownVolume:0.0} m{(occlusion ? "" : "   [no occlusion]")}"
+            : "No microphone found", smallStyle);
         if (micOk)
         {
             float full = FullVolumeRms / micSensitivity;
             var old = GUI.color;
-            GUI.color = new Color(1, 1, 1, 0.15f);
+            GUI.color = Gray(1, 1, 1, 0.15f);
             GUI.DrawTexture(new Rect(x, y, w, h), Texture2D.whiteTexture);
-            GUI.color = new Color(0.55f, 0.85f, 1f, 0.6f);
+            GUI.color = Gray(0.55f, 0.85f, 1f, 0.6f);
             GUI.DrawTexture(new Rect(x, y, w * Mathf.Clamp01(micLevel / full), h), Texture2D.whiteTexture);
-            GUI.color = new Color(1f, 0.4f, 0.3f, 0.8f);
-            GUI.DrawTexture(new Rect(x + w * Mathf.Clamp01(triggerLevel / full), y - 2, 2, h + 4), Texture2D.whiteTexture);
             GUI.color = old;
         }
     }

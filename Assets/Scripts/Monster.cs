@@ -9,6 +9,7 @@ using UnityEngine;
 //  - The longer it runs toward a sound, the harder it "breathes": silent pulses that light it (and the room
 //    around it) up, bigger and quicker the more worked up it is. Watch for them.
 //  - It opens doors, shoves furniture aside, and stoops under door frames.
+//  - It can't echolocate: if you stay silent, it can walk right past you (it only catches you by touch).
 public class Monster : MonoBehaviour
 {
     const int Layer = Cat.Layer;
@@ -21,9 +22,6 @@ public class Monster : MonoBehaviour
     const float BuildUp = 1f / 7f, CalmDown = 1f / 6f;    // breathing: all-out panting after ~7 s of running
     const float BreathWaveCalm = 0.1f, BreathWavePanting = 0.42f;    // pulses only once it's worked up: 1.2 m .. 5 m around it
     const float PulseFrom = 0.35f;             // below this (walking about, standing) it gives off no pulses at all
-    const float ClickRange = 7f;               // closer than this, it clicks to find you...
-    const float ClickIntervalFar = 1.4f, ClickIntervalNear = 0.22f;   // ...faster the closer it is
-    const float ClickVolume = 0.16f;           // each click lights ~2 m around its head
     const float CatchDistance = 0.85f;
     const float StepVolume = 0.06f, StrideLength = 0.8f;   // its steps barely show
     const int CreatureMask = (1 << 1) | (1 << 2) | (1 << Layer);   // balls, player/held things, creatures
@@ -33,7 +31,7 @@ public class Monster : MonoBehaviour
     enum State { Dormant, Wander, Investigate, Search, OpenDoor }
 
     // Stats for the self-test
-    public int doorsOpened, heard, investigated, ignoredChecked, breaths, stoops, clicks, locatedYou;
+    public int doorsOpened, heard, investigated, ignoredChecked, breaths, stoops;
     public float travelled, peakBreath;
     public float BreathLevel => breath;
     public string Status => $"{state}" + (state == State.Investigate ? $" → {Vector3.Distance(transform.position, goal):0.0} m to go" : "") + $", breathing {breath * 100f:0}%";
@@ -54,8 +52,6 @@ public class Monster : MonoBehaviour
     Vector3 checkPos; float nextStuckCheck; int stuckCount; Vector3 detourDir; float detourUntil;
     readonly List<Vector4> checkedSpots = new List<Vector4>();   // xyz = where, w = ignored until
     AudioClip scream;
-    AudioClip[] clickClips;
-    float nextClick;
 
     // ------------------------------------------------------------------ setup
 
@@ -67,7 +63,6 @@ public class Monster : MonoBehaviour
         home = transform.position;
         homeFwd = transform.forward;
         scream = MonsterVoice.Scream();
-        clickClips = new[] { MonsterVoice.Click(0), MonsterVoice.Click(1), MonsterVoice.Click(2) };
         wakeAt = Time.time + WakeAfter;
         BuildBody(mat);
     }
@@ -213,35 +208,6 @@ public class Monster : MonoBehaviour
         nextBreath = Time.time + Mathf.Lerp(3.6f, 0.55f, breath) * Random.Range(0.9f, 1.1f);
     }
 
-    // ------------------------------------------------------------------ clicking
-
-    /// When you're close, it clicks, faster the closer you are, and each click that reaches you
-    /// (nothing solid in between) tells it exactly where you are.
-    void Click()
-    {
-        if (state == State.Dormant || game.PlayerCaught || game.PlayerBody == null) return;
-        Vector3 mouth = headT.position + headT.forward * 0.12f;
-        float d = Vector3.Distance(mouth, game.PlayerHead);
-        if (d > ClickRange || Time.time < nextClick) return;
-
-        float k = Mathf.InverseLerp(1f, ClickRange, d);
-        nextClick = Time.time + Mathf.Lerp(ClickIntervalNear, ClickIntervalFar, k) * Random.Range(0.85f, 1.15f);
-        // A click (sometimes a quick double click); doesn't shut the mic: it's too short to set it off
-        game.PlaySfx(clickClips[Random.Range(0, clickClips.Length)], mouth, 0.85f, 0.08f, 1f, false);
-        game.MakeSound(mouth, ClickVolume, 0.6f, -1f, true, false, true);
-        clicks++;
-
-        if (!Blocked(mouth, game.PlayerHead))
-        {
-            locatedYou++;
-            goal = game.PlayerBody.position;
-            goalLoudness = 1f;
-            if (state == State.OpenDoor) { resumeState = State.Investigate; return; }
-            Replan();
-            if (path != null && state != State.Investigate) Enter(State.Investigate, 40f);
-        }
-    }
-
     // ------------------------------------------------------------------ public
 
     public void Wake() => wakeAt = 0f;
@@ -335,7 +301,6 @@ public class Monster : MonoBehaviour
 
         Move(wish, speed, dt);
         Breathe(dt);
-        Click();
         Animate(dt);
 
         // Caught you?
@@ -344,6 +309,14 @@ public class Monster : MonoBehaviour
         {
             Vector3 off = player.position - transform.position; off.y = 0;
             if (off.magnitude < CatchDistance) game.Caught();
+        }
+
+        // Caught the cat? It doesn't survive.
+        var cat = game.TheCat;
+        if (cat != null && !cat.Dead && state != State.Dormant)
+        {
+            Vector3 off = cat.transform.position - transform.position; off.y = 0;
+            if (off.magnitude < CatchDistance) cat.Kill();
         }
     }
 
@@ -459,6 +432,12 @@ public class Monster : MonoBehaviour
         if (game.PlayerBody != null && hit.collider.transform == game.PlayerBody && state != State.Dormant)
         {
             game.Caught();
+            return;
+        }
+        var hitCat = hit.collider.GetComponent<Cat>();
+        if (hitCat != null)
+        {
+            if (state != State.Dormant) hitCat.Kill();
             return;
         }
         if (hit.rigidbody == null || hit.rigidbody.isKinematic || hit.normal.y > 0.5f) return;

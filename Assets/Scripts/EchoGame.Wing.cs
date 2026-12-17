@@ -153,6 +153,7 @@ public partial class EchoGame
                 Box(b, new Vector3(0, 0.2f, 0), new Vector3(1.4f, 0.4f, 2.0f));
                 Box(b, new Vector3(0, 0.5f, 0), new Vector3(1.3f, 0.2f, 1.9f));
                 Box(b, new Vector3(0, 0.65f, -0.98f), new Vector3(1.4f, 1.3f, 0.08f));
+                Dress(b, "mattress");
                 break;
             }
             case 2: // office: desk and a chair

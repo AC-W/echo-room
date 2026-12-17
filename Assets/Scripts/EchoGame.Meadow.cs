@@ -8,21 +8,30 @@ using UnityEngine;
 public partial class EchoGame
 {
     // ---- Look ----
-    const float MeadowAmbient = 0.2f;          // moonlight: everything faintly visible (fades with distance)
-    static readonly Color SkyColor = new Color(0.02f, 0.025f, 0.055f);
+    const float MeadowAmbient = 0f;            // no moonlight: pitch black until a sound lights things up
+    const bool MeadowPitchBlack = true;        // hides the always-on glows (stars, moon, lanterns, windows, fire, fireflies)
+    static readonly Color SkyColor = Color.black;
 
     // ---- Layout ----
     const float MeadowHalf = 75f, MeadowStep = 1.5f, MeadowWall = 68f;
     static readonly Vector2 PondXZ = new Vector2(2f, -22f), CabinXZ = new Vector2(2f, 8f);
     const float PondRadius = 7.5f;
     const int TreeCount = 95, EdgeTreeCount = 70, BirdCount = 16;
+    const int BushCount = 60;
+    const string PixelTreeRoot = "ThirdParty/PSXTrees/";   // Retro PSX Style Tree Pack (Elegant Crow, CC0), in Resources
+    const int PixelTreeModels = 36, PixelBushModels = 8;
+    const string PixelNatureRoot = "ThirdParty/PSXNature/";   // Retro PSX Nature Pack (Elegant Crow, CC0), summer versions
+    const int NatureTreeModels = 8, NatureBushModels = 8, NatureGrassModels = 9;
     const float GrassRadius = 56f, TuftsPerM2 = 0.6f;
 
     // ---- Weather ----
     const float ClearMin = 80f, ClearMax = 160f, RainMin = 50f, RainMax = 100f;
     const float RainFade = 9f;                 // seconds for the rain to come and go
-    const float DropsPerSecond = 10f;          // little splashes of light on the grass at full rain
-    const float FireflyRate = 7f;
+    const float RainDropsPerSecond = 400f;     // drops falling around you at full rain; each one lights the spot it lands on
+    const float RainRadius = 12f;              // ...within this many metres of you
+    const float DropLightRadius = 0.45f, DropLightIntensity = 0.9f, DropLightLife = 0.6f;
+    const int MaxDrops = 256;                  // must match MAX_DROPS in EchoSurface.shader
+    const float FireflyRate = MeadowPitchBlack ? 0f : 7f;
 
     // ---- Which world ----
     public static string Mode;                 // "house", "meadow", or null for the title menu (survives scene reloads)
@@ -35,6 +44,9 @@ public partial class EchoGame
     readonly List<Vector3> perches = new List<Vector3>();
     readonly List<Bird> birds = new List<Bird>();
     Material particleMat;
+    readonly Vector4[] dropLights = new Vector4[MaxDrops];
+    readonly List<Vector4> fallingDrops = new List<Vector4>();   // xyz = where it will land, w = when
+    int dropIndex;
     float waterY, rain, weatherUntil, dropAcc, nextRainGlow, nextCricket, nextFrog, nextChime, nextFireGlow;
     bool raining, wasRaining;
     AudioSource rainSrc, windSrc;
@@ -99,7 +111,7 @@ public partial class EchoGame
         mrng = new System.Random(77);
         MeadowSounds.Build();
         particleMat = Resources.Load<Material>("EchoParticle");
-        Shader.SetGlobalFloat("_EchoAmbient", MeadowAmbient);
+        Shader.SetGlobalFloat("_EchoAmbient", LitTest ? 1.5f : MeadowAmbient);
         Shader.SetGlobalFloat("_EchoCozy", 1f);
 
         for (int i = 0; i < 400; i++) pathPts.Add(PathAt(i * Mathf.PI * 2f / 400));
@@ -115,10 +127,11 @@ public partial class EchoGame
         BuildBushesAndRocks();
         BuildSky();
         BuildWeather();
+        InitRainDrops();
 
         // A big flat-ish "room" for the cat to roam, around the cabin
         AddRoom("meadow by the cabin", -5f, -5f, 9f, 3.2f);   // the lawn in front of the porch
-        SpawnCat(OnGround(4.5f, 1.5f, 0.05f));
+        if (CatEnabled && !CoopActive) SpawnCat(OnGround(4.5f, 1.5f, 0.05f));
 
         meadowStartPos = OnGround(2f, 1.2f, 0.1f);
         meadowStartYaw = 180f;
@@ -361,10 +374,30 @@ public partial class EchoGame
             if (!Free(p, edge ? 3.5f : 5f)) continue;
             placed.Add(p);
             p.y = GroundH(p.x, p.z);
-            if (mrng.NextDouble() < 0.62) RoundTree(p, MR(0.85f, 1.3f), trunkMat, leafMats[mrng.Next(leafMats.Length)]);
-            else PineTree(p, MR(0.85f, 1.3f), trunkMat, pineMat);
+            float s = MR(0.85f, 1.3f);
+            int model = mrng.Next(PixelTreeModels + NatureTreeModels);   // both packs' trees, mixed
+            bool nature = model >= PixelTreeModels;
+            if (!PixelTree(p, s, nature ? PixelNatureRoot : PixelTreeRoot, "tree" + ((nature ? model - PixelTreeModels : model) + 1).ToString("00")))   // (falls back to the hand-built trees if the pack is missing)
+            {
+                if (mrng.NextDouble() < 0.62) RoundTree(p, s, trunkMat, leafMats[mrng.Next(leafMats.Length)]);
+                else PineTree(p, s, trunkMat, pineMat);
+            }
             i++;
             meadowTrees++;
+        }
+
+        // Bushes scattered between the trees (no collision: you push through them)
+        for (int i = 0, tries = 0; i < BushCount && tries < 3000; tries++)
+        {
+            float a = MR(0, Mathf.PI * 2), r = Mathf.Sqrt(MR(0.02f, 1f)) * 56f;
+            var p = new Vector3(Mathf.Cos(a) * r, 0, Mathf.Sin(a) * r);
+            if (!Free(p, 2.2f)) continue;
+            placed.Add(p);
+            p.y = GroundH(p.x, p.z);
+            int model = mrng.Next(PixelBushModels + NatureBushModels);
+            bool nature = model >= PixelBushModels;
+            PixelModel(nature ? PixelNatureRoot : PixelTreeRoot, "bush" + ((nature ? model - PixelBushModels : model) + 1).ToString("00"), p, MR(0.7f, 1.4f), MR(0, 360), true);
+            i++;
         }
 
         // Songbirds, perched around the treetops near the path
@@ -378,6 +411,173 @@ public partial class EchoGame
             b.Init(this, i % 5, birdMats[i % 5], RandomPerch(new Vector3(PondXZ.x, 0, PondXZ.y), 40f));
             birds.Add(b);
         }
+    }
+
+    // ------------------------------------------------------------------ pixel-art models (imported)
+
+    readonly Dictionary<string, Material> pixelMats = new Dictionary<string, Material>();
+
+    /// One of the pack's trees, `s` times a natural height, with a trunk to bump into and two perches in its crown.
+    bool PixelTree(Vector3 p, float s, string pack, string name)
+    {
+        float height = 5.5f * s;
+        var root = PixelModel(pack, name, p, height, MR(0, 360), true);
+        if (root == null) return false;
+        var col = root.gameObject.AddComponent<CapsuleCollider>();
+        float k = 1f / root.localScale.y;   // the collider lives in the model's (scaled) space
+        col.center = new Vector3(0, 1.5f * s * k, 0); col.radius = 0.25f * s * k; col.height = 3f * s * k;
+        var b = Bounds(root);
+        for (int i = 0; i < 2; i++)
+            perches.Add(new Vector3(b.center.x + MR(-0.4f, 0.4f) * b.extents.x, b.max.y - MR(0.2f, 0.6f), b.center.z + MR(-0.4f, 0.4f) * b.extents.z));
+        return true;
+    }
+
+    /// Places a model from the pack: `size` is its height in metres (trees) or a scale factor (bushes, `byHeight` false).
+    Transform PixelModel(string pack, string name, Vector3 p, float size, float yawDeg, bool byHeight)
+    {
+        var prefab = Resources.Load<GameObject>(pack + "models/" + name);
+        if (prefab == null) return null;
+        // A parent of our own, so the model keeps whatever rotation it was exported with (Blender's -90° etc.)
+        var root = new GameObject(name).transform;
+        root.position = p;
+        root.rotation = Quaternion.Euler(0, yawDeg, 0);
+        var go = Instantiate(prefab, root, false);
+        var mat = PixelMat(pack, name);
+        foreach (var r in go.GetComponentsInChildren<Renderer>())
+        {
+            var mats = new Material[r.sharedMaterials.Length == 0 ? 1 : r.sharedMaterials.Length];
+            for (int m = 0; m < mats.Length; m++) mats[m] = mat;
+            r.sharedMaterials = mats;
+            r.gameObject.layer = 0;
+        }
+        foreach (var c in go.GetComponentsInChildren<Collider>()) Destroy(c);
+        var b = Bounds(root);
+        float scale = byHeight ? size / Mathf.Max(0.01f, b.size.y) : size;
+        root.localScale = root.localScale * scale;
+        // sit on the ground
+        b = Bounds(root);
+        root.position += Vector3.up * (p.y - b.min.y - 0.05f);
+        return root;
+    }
+
+    Material PixelMat(string root, string name)
+    {
+        if (pixelMats.TryGetValue(root + name, out var m)) return m;
+        m = new Material(surfaceMat);
+        m.SetColor("_EchoColor", Color.white);
+        var tex = Resources.Load<Texture2D>(root + "textures/" + name);
+        if (tex != null)
+        {
+            m.SetTexture("_MainTex", tex);
+            m.SetFloat("_UseTex", 1f);
+            m.SetFloat("_Cull", 0f);
+        }
+        pixelMats[root + name] = m;
+        return m;
+    }
+
+    const string PixelFurnitureRoot = "ThirdParty/PSXFurniture/";   // PSX Derelict Furniture (Daniel Jurys, CC0), in Resources
+
+    /// Replaces the look of a box-built piece of furniture with a model from the pack: the model is turned to match
+    /// the boxes' footprint (chairs and sofas with their back toward local -z, like the boxes), scaled to fit inside
+    /// them and stood on their bottom; the boxes are hidden and one collider around the model takes over.
+    void Dress(Transform group, string name)
+    {
+        var prefab = Resources.Load<GameObject>(PixelFurnitureRoot + "models/" + name);
+        if (prefab == null) return;
+        var toGroup = group.worldToLocalMatrix;
+
+        // the boxes' extent in the group's own space
+        var boxes = new List<GameObject>();
+        Bounds box = default; bool any = false;
+        foreach (var mf in group.GetComponentsInChildren<MeshFilter>())
+        {
+            boxes.Add(mf.gameObject);
+            Encapsulate(ref box, ref any, mf.sharedMesh, toGroup * mf.transform.localToWorldMatrix);
+        }
+        if (!any) return;
+
+        var holder = new GameObject(name + " (model)").transform;
+        holder.SetParent(group, false);
+        var model = Instantiate(prefab, holder, false);
+        var mat = PixelMat(PixelFurnitureRoot, name);
+        foreach (var r in model.GetComponentsInChildren<Renderer>())
+        {
+            var mats = new Material[Mathf.Max(1, r.sharedMaterials.Length)];
+            for (int m = 0; m < mats.Length; m++) mats[m] = mat;
+            r.sharedMaterials = mats;
+        }
+        foreach (var c in model.GetComponentsInChildren<Collider>()) Destroy(c);
+
+        // the model's points in the holder's space (unrotated, unscaled)
+        var pts = new List<Vector3>();
+        var toHolder = holder.worldToLocalMatrix;
+        foreach (var mf in model.GetComponentsInChildren<MeshFilter>())
+        {
+            if (mf.sharedMesh == null || !mf.sharedMesh.isReadable) continue;
+            var m = toHolder * mf.transform.localToWorldMatrix;
+            foreach (var v in mf.sharedMesh.vertices) pts.Add(m.MultiplyPoint3x4(v));
+        }
+        if (pts.Count == 0) { Destroy(holder.gameObject); return; }
+
+        // pick the quarter turn whose footprint matches the boxes best; for seats, the one with its back at -z
+        bool seat = name == "chair" || name == "couch";
+        float bestScore = float.MaxValue, bestYaw = 0; Bounds best = default;
+        for (int q = 0; q < 4; q++)
+        {
+            var rot = Quaternion.Euler(0, q * 90f, 0);
+            Bounds b = new Bounds(rot * pts[0], Vector3.zero);
+            foreach (var p in pts) b.Encapsulate(rot * p);
+            float aspect = Mathf.Abs(Mathf.Log((b.size.x / Mathf.Max(b.size.z, 1e-3f)) / (box.size.x / Mathf.Max(box.size.z, 1e-3f))));
+            float score = Mathf.Round(aspect * 4f);   // (near ties go to the back test)
+            if (seat)
+            {
+                float backTop = float.MinValue, frontTop = float.MinValue;
+                foreach (var p in pts)
+                {
+                    var r = rot * p;
+                    if (r.z < b.center.z) backTop = Mathf.Max(backTop, r.y); else frontTop = Mathf.Max(frontTop, r.y);
+                }
+                if (frontTop > backTop) score += 0.5f;
+            }
+            if (score < bestScore) { bestScore = score; bestYaw = q * 90f; best = b; }
+        }
+
+        float s = Mathf.Min(box.size.x / best.size.x, Mathf.Min(box.size.y / best.size.y, box.size.z / best.size.z));
+        holder.localRotation = Quaternion.Euler(0, bestYaw, 0);
+        holder.localScale = Vector3.one * s;
+        holder.localPosition = new Vector3(box.center.x - s * best.center.x, box.min.y - s * best.min.y, box.center.z - s * best.center.z);
+
+        // the boxes go; one collider around the model takes their place (Furniture's rigid body picks it up)
+        foreach (var go in boxes)
+        {
+            go.GetComponent<Renderer>().enabled = false;
+            foreach (var c in go.GetComponents<Collider>()) Destroy(c);
+        }
+        var col = group.gameObject.AddComponent<BoxCollider>();
+        col.center = new Vector3(box.center.x, box.min.y + s * best.size.y / 2, box.center.z);
+        col.size = best.size * s;
+        if (!dressLogged.Contains(name)) { dressLogged.Add(name); Debug.Log($"[Dress] {name}: turned {bestYaw}°, scale {s:0.00}, size {best.size * s} in boxes {box.size}"); }
+    }
+    readonly HashSet<string> dressLogged = new HashSet<string>();
+
+    static void Encapsulate(ref Bounds b, ref bool any, Mesh mesh, Matrix4x4 m)
+    {
+        var mb = mesh.bounds;
+        for (int i = 0; i < 8; i++)
+        {
+            var c = m.MultiplyPoint3x4(mb.center + Vector3.Scale(mb.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1)));
+            if (!any) { b = new Bounds(c, Vector3.zero); any = true; } else b.Encapsulate(c);
+        }
+    }
+
+    static Bounds Bounds(Transform root)
+    {
+        var rs = root.GetComponentsInChildren<Renderer>();
+        if (rs.Length == 0) return new Bounds(root.position, Vector3.zero);
+        var b = rs[0].bounds;
+        for (int i = 1; i < rs.Length; i++) b.Encapsulate(rs[i].bounds);
+        return b;
     }
 
     void RoundTree(Vector3 p, float s, Material trunkMat, Material leafMat)
@@ -436,6 +636,7 @@ public partial class EchoGame
     {
         var grassMat = Tinted(new Color(0.55f, 0.92f, 0.45f));
         const float chunk = 14f;
+        if (!PixelGrass(chunk))   // (the hand-built blades if the pack is missing)
         for (float cx0 = -GrassRadius; cx0 < GrassRadius; cx0 += chunk)
             for (float cz0 = -GrassRadius; cz0 < GrassRadius; cz0 += chunk)
             {
@@ -515,6 +716,56 @@ public partial class EchoGame
             if (side > 0) { t.Add(i); t.Add(i + 2); t.Add(i + 1); } else { t.Add(i); t.Add(i + 1); t.Add(i + 2); }
         }
         meadowBlades++;
+    }
+
+    /// Grass from the nature pack: a clump wherever the blades would have had a tuft, merged into one mesh per chunk.
+    bool PixelGrass(float chunk)
+    {
+        // each clump model's mesh, relative to its own root, scaled to 1 m tall
+        var meshes = new List<Mesh>(); var fits = new List<Matrix4x4>();
+        for (int g = 1; g <= NatureGrassModels; g++)
+        {
+            var prefab = Resources.Load<GameObject>(PixelNatureRoot + "models/grass" + g.ToString("00"));
+            var mf = prefab != null ? prefab.GetComponentInChildren<MeshFilter>() : null;
+            if (mf == null || mf.sharedMesh == null || !mf.sharedMesh.isReadable) continue;
+            var m = prefab.transform.worldToLocalMatrix * mf.transform.localToWorldMatrix;
+            Bounds b = default; bool any = false;
+            Encapsulate(ref b, ref any, mf.sharedMesh, m);
+            var fit = Matrix4x4.Scale(Vector3.one / Mathf.Max(0.01f, b.size.y)) * Matrix4x4.Translate(new Vector3(-b.center.x, -b.min.y, -b.center.z)) * m;
+            meshes.Add(mf.sharedMesh); fits.Add(fit);
+        }
+        if (meshes.Count == 0) return false;
+        var mat = PixelMat(PixelNatureRoot, "grass01");   // (they all share one texture)
+
+        int clumps = 0, verts = 0;
+        for (float cx0 = -GrassRadius; cx0 < GrassRadius; cx0 += chunk)
+            for (float cz0 = -GrassRadius; cz0 < GrassRadius; cz0 += chunk)
+            {
+                var parts = new List<CombineInstance>();
+                int tufts = Mathf.RoundToInt(chunk * chunk * TuftsPerM2 * 2f);   // (clumps are cheap: twice the tufts)
+                for (int k = 0; k < tufts; k++)
+                {
+                    float x = cx0 + MR(0, chunk), z = cz0 + MR(0, chunk);
+                    if (x * x + z * z > GrassRadius * GrassRadius) continue;
+                    var p = new Vector3(x, 0, z);
+                    if (Vector2.Distance(new Vector2(x, z), PondXZ) < PondRadius + 0.6f || InCabin(p) || DistToPath(p) < 0.55f) continue;
+                    int g = mrng.Next(meshes.Count);
+                    float h = MR(0.25f, 0.55f);
+                    var at = Matrix4x4.TRS(OnGround(x, z, -0.02f), Quaternion.Euler(0, MR(0, 360), 0), new Vector3(h * MR(0.8f, 1.3f), h, h * MR(0.8f, 1.3f)));
+                    parts.Add(new CombineInstance { mesh = meshes[g], transform = at * fits[g] });
+                    verts += meshes[g].vertexCount;
+                }
+                if (parts.Count == 0) continue;
+                clumps += parts.Count;
+                var mesh = new Mesh { name = "grass", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+                mesh.CombineMeshes(parts.ToArray(), true, true);
+                var go = new GameObject("grass");
+                go.layer = 1;   // no collisions, and not part of the occlusion maps (too fine to matter)
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                go.AddComponent<MeshRenderer>().sharedMaterial = mat;
+            }
+        Debug.Log($"[Meadow] pixel grass: {clumps} clumps, {verts} vertices");
+        return true;
     }
 
     void MeshObject(string name, List<Vector3> v, List<Vector3> n, List<int> t, Material mat)
@@ -633,6 +884,53 @@ public partial class EchoGame
     }
 
     /// For tests (and maybe a key later): start or stop the rain.
+    /// Rain, drop by drop: each drop is emitted here, we work out where it will land (grass, a roof, a stone),
+    /// and when it gets there it lights a small patch of whatever it hit.
+    void UpdateRainDrops(Vector3 me, float dt)
+    {
+        var rot = rainPS.transform.rotation;
+        dropAcc += dt * RainDropsPerSecond * rain;
+        var ep = new ParticleSystem.EmitParams();
+        while (dropAcc >= 1f)
+        {
+            dropAcc -= 1f;
+            float speed = Random.Range(10f, 12f);
+            Vector3 vel = rot * Vector3.forward * speed;
+            Vector2 o = Random.insideUnitCircle * RainRadius;
+            Vector3 land0 = OnGround(me.x + o.x, me.z + o.y);
+            Vector3 start = land0 - vel.normalized * 12f;           // ~1 s of fall above the ground
+            float dist = 13f;
+            if (Physics.Raycast(start, vel.normalized, out var hit, 30f, ~((1 << 1) | (1 << 2) | (1 << Cat.Layer)), QueryTriggerInteraction.Ignore))
+                dist = hit.distance;
+            Vector3 land = start + vel.normalized * dist;
+            float flight = dist / speed;
+            ep.position = start; ep.velocity = vel; ep.startLifetime = flight;
+            rainPS.Emit(ep, 1);
+            fallingDrops.Add(new Vector4(land.x, land.y + 0.02f, land.z, Time.time + flight));
+            rainDrops++;
+        }
+
+        bool changed = false;
+        for (int i = fallingDrops.Count - 1; i >= 0; i--)
+        {
+            if (fallingDrops[i].w > Time.time) continue;
+            dropLights[dropIndex] = fallingDrops[i];
+            dropIndex = (dropIndex + 1) % MaxDrops;
+            fallingDrops.RemoveAt(i);
+            changed = true;
+        }
+        if (changed) Shader.SetGlobalVectorArray("_RainDrops", dropLights);
+        Shader.SetGlobalFloat("_RainActive", rain > 0.001f || fallingDrops.Count > 0 ? 1f : 0f);
+    }
+
+    void InitRainDrops()
+    {
+        for (int i = 0; i < MaxDrops; i++) dropLights[i] = new Vector4(0, -1000f, 0, -1000f);
+        Shader.SetGlobalVectorArray("_RainDrops", dropLights);
+        Shader.SetGlobalVector("_RainDropParams", new Vector4(DropLightRadius, DropLightIntensity, DropLightLife, 0));
+        Shader.SetGlobalFloat("_RainActive", 0f);
+    }
+
     public void SetRain(bool on, bool instant)
     {
         raining = on;
@@ -657,10 +955,9 @@ public partial class EchoGame
         rainSrc.volume = rain * 0.55f;
         windSrc.volume = 0.16f + 0.12f * rain;
         rainPS.transform.position = me + Vector3.up * 10f;
-        var em = rainPS.emission; em.rateOverTime = 1400f * rain;
         firefliesPS.transform.position = me + Vector3.up * 1.6f;
         var fem = firefliesPS.emission; fem.rateOverTime = FireflyRate * (1f - rain);
-        Shader.SetGlobalFloat("_EchoAmbient", MeadowAmbient * (1f - 0.35f * rain));   // clouds dim the moon
+        Shader.SetGlobalFloat("_EchoAmbient", LitTest ? 1.5f : MeadowAmbient * (1f - 0.35f * rain));   // clouds dim the moon
         if (Mathf.Abs(starsAppliedFor - rain) > 0.02f)
         {
             starsAppliedFor = rain;
@@ -670,19 +967,7 @@ public partial class EchoGame
         }
 
         // Each raindrop that lands near you makes a tiny splash of light; the whole patter softly lights things up
-        dropAcc += dt * DropsPerSecond * rain;
-        while (dropAcc >= 1f)
-        {
-            dropAcc -= 1f;
-            Vector2 o = Random.insideUnitCircle * 11f;
-            MakeSound(OnGround(me.x + o.x, me.z + o.y, 0.05f), Random.Range(0.04f, 0.08f), 0.9f, 1.0f, false, false);
-            rainDrops++;
-        }
-        if (rain > 0.05f && Time.time >= nextRainGlow)
-        {
-            nextRainGlow = Time.time + 1.3f;
-            MakeSound(head.position + Vector3.up * 2f, 0.85f * rain, 0.22f, 3f, false, false);
-        }
+        UpdateRainDrops(me, dt);
 
         // Crickets in the grass (they go quiet in the rain)
         if (Time.time >= nextCricket)
@@ -780,7 +1065,7 @@ public partial class EchoGame
             var go = new GameObject(name);
             go.layer = 1;
             go.AddComponent<MeshFilter>().sharedMesh = m;
-            go.AddComponent<MeshRenderer>().sharedMaterial = mat;
+            var mr = go.AddComponent<MeshRenderer>(); mr.sharedMaterial = mat; mr.enabled = !MeadowPitchBlack;
             return go.transform;
         }
     }

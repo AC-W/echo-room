@@ -158,4 +158,5 @@ public partial class EchoGame
     }
 
     Cat cat;
+    public Cat TheCat => cat;
 }

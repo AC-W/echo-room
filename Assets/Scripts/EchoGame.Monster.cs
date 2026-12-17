@@ -22,7 +22,7 @@ public partial class EchoGame
         cc.minMoveDistance = 0f;
         monster = go.AddComponent<Monster>();
         // Dark, and only shows up when a sound reaches it from close by (never by its own sounds)
-        var mat = Tinted(new Color(0.55f, 0.2f, 0.18f));
+        var mat = Tinted(Gray(0.55f, 0.2f, 0.18f));
         mat.SetFloat("_EchoStealth", 1f);
         mat.SetFloat("_EchoReach", 0.6f);
         monster.Init(this, mat);
@@ -95,16 +95,19 @@ public partial class EchoGame
     {
         var old = GUI.color;
         var title = new GUIStyle(textStyle) { fontSize = 64 };
-        title.normal.textColor = new Color(0.75f, 0.88f, 1f, 0.9f);
+        title.normal.textColor = Gray(0.75f, 0.88f, 1f, 0.9f);
         GUI.Label(new Rect(0, Screen.height * 0.25f, Screen.width, 100), "E  C  H  O", title);
         var item = new GUIStyle(textStyle) { fontSize = 28 };
-        item.normal.textColor = new Color(0.7f, 0.85f, 1f, 0.95f);
+        item.normal.textColor = Gray(0.7f, 0.85f, 1f, 0.95f);
         GUI.Label(new Rect(0, Screen.height * 0.45f, Screen.width, 50), "1    The House   —   something in the dark hunts by sound", item);
-        item.normal.textColor = new Color(1f, 0.9f, 0.72f, 0.95f);
+        item.normal.textColor = Gray(1f, 0.9f, 0.72f, 0.95f);
         GUI.Label(new Rect(0, Screen.height * 0.45f + 60, Screen.width, 50), "2    The Meadow   —   a quiet walk under the stars", item);
+        item.normal.textColor = Gray(0.8f, 0.8f, 0.8f, 0.85f);
+        GUI.Label(new Rect(0, Screen.height * 0.45f + 120, Screen.width, 50), "3    Settings   —   voice sensitivity, monster, cat", item);
+        GUI.Label(new Rect(0, Screen.height * 0.45f + 180, Screen.width, 50), "4    Co-op   —   play together over the network", item);
         var hint = new GUIStyle(textStyle) { fontSize = 18 };
-        hint.normal.textColor = new Color(1f, 1f, 1f, 0.4f);
-        GUI.Label(new Rect(0, Screen.height * 0.72f, Screen.width, 40), "press 1 or 2   •   Tab comes back here   •   Esc quits", hint);
+        hint.normal.textColor = Gray(1f, 1f, 1f, 0.4f);
+        GUI.Label(new Rect(0, Screen.height * 0.8f, Screen.width, 40), "press 1, 2, 3 or 4   •   Tab comes back here   •   Esc quits", hint);
         GUI.color = old;
     }
 
@@ -120,10 +123,10 @@ public partial class EchoGame
         if (!Escaped) return;
         float t = Time.time - escapedAt;
         var old = GUI.color;
-        GUI.color = new Color(0.85f, 0.9f, 1f, Mathf.Clamp01(t / 2f));
+        GUI.color = Gray(0.85f, 0.9f, 1f, Mathf.Clamp01(t / 2f));
         GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.whiteTexture);
         GUI.color = old;
-        textStyle.normal.textColor = new Color(0.05f, 0.08f, 0.12f, Mathf.Clamp01((t - 1f) / 1f));
+        textStyle.normal.textColor = Gray(0.05f, 0.08f, 0.12f, Mathf.Clamp01((t - 1f) / 1f));
         GUI.Label(new Rect(0, Screen.height * 0.3f, Screen.width, Screen.height * 0.4f),
             $"You got out.\n\n{(int)(escapedAt - startTime) / 60}:{(int)(escapedAt - startTime) % 60:00}   ·   caught {timesCaught}x\n\nR to play again   ·   Esc to quit", textStyle);
     }
@@ -133,10 +136,10 @@ public partial class EchoGame
         if (caughtUntil == 0f) return;
         float t = 3.5f - (caughtUntil - Time.time);
         var old = GUI.color;
-        GUI.color = new Color(0.5f, 0f, 0f, Mathf.Clamp01(t / 1.5f) * 0.85f);
+        GUI.color = Gray(0.5f, 0f, 0f, Mathf.Clamp01(t / 1.5f) * 0.85f);
         GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.whiteTexture);
         GUI.color = old;
-        textStyle.normal.textColor = new Color(1f, 0.85f, 0.85f, Mathf.Clamp01((t - 0.4f) / 0.6f));
+        textStyle.normal.textColor = Gray(1f, 0.85f, 0.85f, Mathf.Clamp01((t - 0.4f) / 0.6f));
         GUI.Label(new Rect(0, Screen.height * 0.42f, Screen.width, 80), "It found you.", textStyle);
     }
 }

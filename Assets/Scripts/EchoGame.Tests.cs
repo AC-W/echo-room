@@ -277,34 +277,19 @@ public partial class EchoGame
 
     Vector3 RoomCenter(int i) => new Vector3((rooms[i].x0 + rooms[i].x1) / 2, 0, (rooms[i].z0 + rooms[i].z1) / 2);
 
-    // Close up, it clicks, pinpoints you, and comes straight for you. Its own sounds don't light it up.
+    // It can't echolocate: close by, if you make no sound, it doesn't come for you
     IEnumerator TestClicks()
     {
         Teleport(new Vector3(8.3f, 0.05f, 1.0f), -90f, 0f);           // east end of the house hallway
         monster.PlaceAt(new Vector3(2.0f, 0.02f, 1.0f), 90f);          // 6.3 m away down the hallway, facing you
-        yield return new WaitForSeconds(0.2f);
-        int caught0 = timesCaught; float t0 = Time.time; bool shot = false;
-        float nextLog = Time.time + 1f;
-        while (Time.time - t0 < 20f && timesCaught == caught0)
+        int heard0 = monster.heard;
+        float t0 = Time.time, closest = float.MaxValue;
+        while (Time.time - t0 < 10f)
         {
-            Vector3 mp = monster.transform.position;
-            LookAt(mp + Vector3.up * 1.2f, 0f);
-            float d = Vector3.Distance(mp, body.transform.position);
-            if (!shot && d < 4f) { shot = true; yield return null; ScreenCapture.CaptureScreenshot(Shot("monster_dark.png")); }
-            if (Time.time >= nextLog) { nextLog = Time.time + 1f; Debug.Log($"[SelfTest] t={Time.time - t0:0}s {d:0.0} m away: {monster.Status}; clicks {monster.clicks}, found you {monster.locatedYou}x"); }
+            closest = Mathf.Min(closest, Vector3.Distance(monster.transform.position, body.transform.position));
             yield return null;
         }
-        Debug.Log(timesCaught > caught0
-            ? $"[SelfTest] clicked {monster.clicks}x, pinpointed you {monster.locatedYou}x, caught you after {Time.time - t0:0.0} s"
-            : $"[SelfTest] NOT caught in 20 s; clicks {monster.clicks}, found you {monster.locatedYou}x");
-        yield return new WaitForSeconds(4f);
-
-        // Behind a wall it can't pinpoint you
-        Teleport(new Vector3(-4.5f, 0.05f, -1.5f), 0f, 0f);            // living room, just south of the hallway wall
-        monster.PlaceAt(new Vector3(-4.5f, 0.02f, 4.5f), 180f);        // bedroom: 6 m away, two walls between
-        int found0 = monster.locatedYou, clicks0 = monster.clicks;
-        yield return new WaitForSeconds(5f);
-        Debug.Log($"[SelfTest] through walls: clicked {monster.clicks - clicks0}x, pinpointed you {monster.locatedYou - found0}x (should be 0)");
+        Debug.Log($"[SelfTest] silent nearby for 10 s: heard {monster.heard - heard0} sounds, closest {closest:0.0} m, {monster.Status} (it should not have homed in unless it heard something)");
     }
 
     IEnumerator SelfTestFurnitureAndCat()

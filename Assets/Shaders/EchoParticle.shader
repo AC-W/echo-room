@@ -31,7 +31,8 @@ Shader "Echo/Particle"
                 float d = length(i.uv - 0.5) * 2;
                 float a = saturate(1 - d);
                 a *= a;
-                return float4(i.color.rgb * a * i.color.a, 1);
+                float g = dot(i.color.rgb, float3(0.299, 0.587, 0.114));   // no colour anywhere: grey
+                return float4(g.xxx * a * i.color.a, 1);
             }
             ENDCG
         }

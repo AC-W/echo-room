@@ -9,7 +9,7 @@ public class Bird : MonoBehaviour
     const float SongGapMin = 5f, SongGapMax = 14f;
     const float MoveGapMin = 30f, MoveGapMax = 90f;
     const float FlySpeed = 5f;
-    const float SongGlowVolume = 0.22f, DoveGlowVolume = 0.3f;   // ~2.6 m / 3.6 m of glow while singing
+    const float SongGlowVolume = 0.55f, DoveGlowVolume = 0.65f;  // ~6.6 m / 7.8 m of glow while singing: lights up the whole tree
     const float GlowWithin = 45f;              // don't bother lighting up birds this far away
 
     static Mesh blob;
@@ -99,7 +99,7 @@ public class Bird : MonoBehaviour
     {
         for (float t = 0; t < len; t += 0.3f)
         {
-            game.MakeSound(transform.position + Vector3.up * 0.06f, species == 4 ? DoveGlowVolume : SongGlowVolume, 0.7f, 1.8f, false, false);
+            game.MakeSound(transform.position + Vector3.up * 0.06f, species == 4 ? DoveGlowVolume : SongGlowVolume, 1.0f, 1.8f, false, false);
             yield return new WaitForSeconds(0.3f);
         }
     }

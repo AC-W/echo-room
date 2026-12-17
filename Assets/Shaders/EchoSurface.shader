@@ -11,12 +11,16 @@ Shader "Echo/Surface"
         _EchoReach ("Hears sounds this many times further", Float) = 1
         _EchoGlow ("Solid glow (for tiny objects)", Float) = 0
         _EchoStealth ("Not lit by its own (monster-made) sounds", Float) = 0
+        _MainTex ("Pixel texture (imported models)", 2D) = "white" {}
+        _UseTex ("Use the pixel texture", Float) = 0
+        _Cull ("Cull (0 off: leaf cards seen from both sides, 2 back)", Float) = 2
     }
     SubShader
     {
         Tags { "RenderType"="Opaque" "Queue"="Geometry" }
         Pass
         {
+            Cull [_Cull]
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
@@ -31,6 +35,10 @@ Shader "Echo/Surface"
             float _EchoNow;
             float4 _EchoColor;
             float _EchoReach, _EchoGlow, _EchoStealth;
+            // Imported pixel-art models: their texture (point-sampled, greyscale) gives the lit surface its detail,
+            // and transparent texels (leaf cut-outs) are holes
+            sampler2D _MainTex;
+            float _UseTex;
 
             // Occlusion: one distance cubemap per sound slot, rendered from the sound's origin.
             // A surface only hears a sound if nothing is between it and the origin.
@@ -40,6 +48,12 @@ Shader "Echo/Surface"
             float4 _EchoProbePos;
             // Outdoors (the meadow): faint moonlight, a warmer palette, and haze toward the night sky
             float _EchoAmbient, _EchoCozy;
+
+            // Raindrop splashes (meadow): every drop that lands lights a small patch where it hit
+            #define MAX_DROPS 256
+            float4 _RainDrops[MAX_DROPS];     // xyz = where it landed, w = when
+            float4 _RainDropParams;           // x = radius, y = intensity, z = lifetime
+            float _RainActive;                // 0 = skip the loop (no rain / not in the meadow)
             #define MOON_DIR normalize(float3(0.45, 0.42, -0.62))
             #define NIGHT_SKY float3(0.02, 0.025, 0.055)
             #define DEPTH_SCALE 50.0
@@ -72,6 +86,12 @@ Shader "Echo/Surface"
 
             float4 frag (v2f i) : SV_Target
             {
+                float4 tex = float4(1, 1, 1, 1);
+                if (_UseTex > 0.5)
+                {
+                    tex = tex2D(_MainTex, i.uv);
+                    clip(tex.a - 0.5);   // cut-outs: also holes for sound occlusion
+                }
                 if (_EchoDistancePass > 0.5)
                     return float4(distance(i.wpos, _EchoProbePos.xyz) / DEPTH_SCALE, 0, 0, 1);
 
@@ -129,6 +149,22 @@ Shader "Echo/Surface"
                     reveal += fadeIn * reach * life * p.y * heard;
                 }
 
+                if (_RainActive > 0.5)
+                {
+                    [loop]
+                    for (int r = 0; r < MAX_DROPS; r++)
+                    {
+                        float4 dp = _RainDrops[r];
+                        float dage = _EchoNow - dp.w;
+                        if (dage < 0 || dage > _RainDropParams.z) continue;
+                        float dd = distance(i.wpos, dp.xyz);
+                        if (dd > _RainDropParams.x) continue;
+                        float near = 1 - dd / _RainDropParams.x;
+                        float fade = 1 - dage / _RainDropParams.z;
+                        reveal += near * near * fade * fade * _RainDropParams.y;
+                    }
+                }
+
                 if (reveal <= 0.002 && front <= 0.002 && _EchoAmbient <= 0) return float4(0, 0, 0, 1);
                 reveal *= 1 + _EchoGlow * 1.6;   // tiny glowing objects (the balls) shine brighter
                 reveal = min(reveal, 1.5);
@@ -140,7 +176,7 @@ Shader "Echo/Surface"
                 // Face edges (primitive UVs run 0..1 per face) -> object outlines
                 float2 fw = max(fwidth(i.uv), 1e-5);
                 float2 e2 = min(i.uv, 1 - i.uv) / fw;
-                float edge = 1 - smoothstep(1.0, 2.5, min(e2.x, e2.y));
+                float edge = _UseTex > 0.5 ? 0 : 1 - smoothstep(1.0, 2.5, min(e2.x, e2.y));   // (atlas UVs: no face edges)
 
                 // Silhouettes of round shapes
                 float rim = pow(1 - saturate(abs(dot(n, v))), 5) * 0.6;
@@ -156,6 +192,7 @@ Shader "Echo/Surface"
                 // No grid: revealed surfaces glow softly (a little brighter at glancing angles, for shape),
                 // and edges / silhouettes stand out on top
                 float fill = 0.2 + 0.12 * (1 - saturate(abs(dot(n, v))));
+                if (_UseTex > 0.5) fill = 0.06 + 0.75 * dot(tex.rgb, float3(0.299, 0.587, 0.114));   // the pixel texture is the detail
                 float3 col = tint * reveal * (lines * 0.85 + fill)
                            + fresh * front * (0.18 + lines * 0.9);
 
@@ -166,10 +203,13 @@ Shader "Echo/Surface"
                     float lambert = 0.3 + 0.7 * saturate(dot(n, MOON_DIR));
                     float3 moonCol = _EchoColor.rgb * float3(0.6, 0.66, 0.9);
                     col += moonCol * _EchoAmbient * lambert * (1 + _EchoGlow * 1.5) * (1 + rim)
-                         * (1 - smoothstep(25, 70, dist));
+                         * (1 - smoothstep(25, 70, dist))
+                         * (_UseTex > 0.5 ? 1.4 * dot(tex.rgb, float3(0.299, 0.587, 0.114)) : 1);
                     col = lerp(col, NIGHT_SKY, smoothstep(20, 70, dist) * _EchoCozy);
                 }
-                return float4(col, 1);
+                // No colour anywhere: everything is shades of grey
+                float g = dot(col, float3(0.299, 0.587, 0.114));
+                return float4(g, g, g, 1);
             }
             ENDCG
         }

@@ -166,6 +166,18 @@ public class Cat : MonoBehaviour
         Enter(State.Idle, 3f);
     }
 
+    public bool Dead { get; private set; }
+
+    /// Caught by the monster: one last strangled yowl (it lights up the spot), and the cat is gone.
+    public void Kill()
+    {
+        if (Dead) return;
+        Dead = true;
+        game.PlaySfx(SoundFx.Meows[SoundFx.Meows.Length - 1], headT.position, 1f, 0.02f, 0.55f, false);
+        game.MakeSound(headT.position, 0.5f, 1f, -1f, true, false);
+        Destroy(gameObject);
+    }
+
     /// Self-test: go and swat this.
     public void DebugHunt(Prop p)
     {
