@@ -47,6 +47,9 @@ public partial class EchoGame : MonoBehaviour
 
     // ---- Audio ----
     const float FootstepGain = 0.35f;
+    bool silentWalk;
+    float PersonalGain => silentWalk ? .25f : 1f;
+    float PersonalSpeed => WalkSpeed * PersonalGain;
 
     // ---- Other sounds ----
     const float FootstepVolume = 0.11f;       // ~1.3 m around your feet
@@ -116,6 +119,7 @@ public partial class EchoGame : MonoBehaviour
         Shader.SetGlobalVectorArray("_SoundPos", soundPos);
         Shader.SetGlobalVectorArray("_SoundParams", soundParams);
         Shader.SetGlobalFloat("_EchoNow", 0f);
+        Shader.SetGlobalFloat("_EchoBlackout", 0f);
         Shader.SetGlobalFloat("_EchoDistancePass", 0f);
 
         RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
@@ -131,24 +135,40 @@ public partial class EchoGame : MonoBehaviour
         Shader.SetGlobalFloat("_EchoCozy", 0f);
         Shader.SetGlobalFloat("_RainActive", 0f);   // the meadow switches raindrop splashes on
 
-        // Which world: from the command line (-house / -meadow; tests default to the house), else the title menu
+        // World shortcuts apply only on launch. Tab should still return to the menu.
         var args = System.Environment.GetCommandLineArgs();
         HandleCoopArgs();
-        if (Mode == null)
+        if (Mode == null && !launchHandled)
         {
-            if (System.Array.IndexOf(args, "-meadow") >= 0) Mode = "meadow";
+            launchHandled = true;
+            if (System.Array.IndexOf(args, "-wedding") >= 0) Mode = WeddingMode;
+            else if (System.Array.IndexOf(args, "-rain") >= 0) Mode = RainMode;
+            else if (System.Array.IndexOf(args, "-meadow") >= 0) Mode = "meadow";
             else if (System.Array.IndexOf(args, "-house") >= 0 || System.Array.IndexOf(args, "-selftest") >= 0) Mode = "house";
         }
         if (Mode == null)
         {
             inMenu = true;
+            StartStory();
             BuildPlayer();
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
             return;
         }
 
-        if (Mode == "meadow")
+        if (Mode == WeddingMode)
+        {
+            BuildWeddingFloor();
+            BuildPlayer();
+            WeddingSpawn();
+        }
+        else if (Mode == RainMode)
+        {
+            BuildRainFloor();
+            BuildPlayer();
+            RainSpawn();
+        }
+        else if (Mode == "meadow")
         {
             BuildPlayer();
             BuildMeadow();
@@ -160,8 +180,15 @@ public partial class EchoGame : MonoBehaviour
             BuildHouse();
             BuildPlayer();
         }
+        StartStory();
+        if (monster || (Mode=="meadow" && MonsterEnabled && !CoopActive)) LoadCapture();
         SetupOcclusion();
-        StartMic();
+        SetupScans();
+        StartScore();
+        if (!SelfTestRun || (Mode != WeddingMode && Mode != RainMode &&
+            System.Array.IndexOf(args, "story") < 0 && System.Array.IndexOf(args, "escape") < 0 &&
+            System.Array.IndexOf(args, "echo") < 0 && System.Array.IndexOf(args, "radio") < 0 &&
+            System.Array.IndexOf(args, "tenant") < 0)) StartMic();
 
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
@@ -303,12 +330,13 @@ public partial class EchoGame : MonoBehaviour
     }
 
     /// Called by thrown / knocked objects when they hit something.
-    public void Impact(Vector3 pos, float strength, float mass)
+    public void Impact(Vector3 pos, float strength, float mass, float gain = 1)
     {
         if (!impactSeen) { impactSeen = true; firstImpactPos = pos; }
         int i = mass > 0.9f ? 0 : mass > 0.35f ? 1 : 2;   // heavier = lower knock
-        PlaySfx(SoundFx.Knocks[i], pos, 0.1f + 0.3f * strength);
-        MakeSound(pos, strength);
+        PlaySfx(SoundFx.Knocks[i], pos, (0.1f + 0.3f * strength)*gain);
+        Accent(.65f * strength*gain);
+        MakeSound(pos, strength*gain);
     }
 
     /// Reveals the world around `pos`. Its reach is linear in `volume` (0..1).
@@ -322,9 +350,13 @@ public partial class EchoGame : MonoBehaviour
         float life = lifetime > 0 ? lifetime : BaseLifetime + LifetimePerVolume * volume;
         float intensity = (0.75f + 0.5f * volume) * brightness;
         soundsMade++;
+        if (heard && volume >= .45f) Accent(volume*.32f);
         if (heard && monster != null) monster.Hear(pos, volume);   // everything that makes a sound can be heard by it
 
         int slot = soundIndex;
+        BeginScan(slot);
+        soundCurl[slot] = byMonster ? 1 : dread;
+        Shader.SetGlobalFloatArray("_SoundCurl", soundCurl);
         soundIndex = (soundIndex + 1) % MaxSounds;
         if (occlusion && occlude) RenderSoundDepth(slot, pos);
 
@@ -334,6 +366,8 @@ public partial class EchoGame : MonoBehaviour
         Shader.SetGlobalVectorArray("_SoundPos", soundPos);
         Shader.SetGlobalVectorArray("_SoundParams", soundParams);
     }
+
+    readonly float[] soundCurl = new float[MaxSounds];
 
     void SetupOcclusion()
     {
@@ -436,7 +470,8 @@ public partial class EchoGame : MonoBehaviour
         rb.interpolation = RigidbodyInterpolation.Interpolate;
         rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
         root.AddComponent<Prop>().displayName = "radio";
-        root.AddComponent<Radio>().volume = startVolume;
+        receiver = root.AddComponent<Radio>();
+        receiver.volume = startVolume;
 
         // Looks: body, speaker grille, tuning dial, antenna (visual only)
         var parts = new[]
@@ -447,6 +482,27 @@ public partial class EchoGame : MonoBehaviour
             Prim(PrimitiveType.Cylinder, root.transform, new Vector3(0.12f, 0.26f, -0.03f), new Vector3(0.008f, 0.17f, 0.008f), null, new Vector3(0, 0, -15)),
         };
         foreach (var part in parts) Destroy(part.GetComponent<Collider>());
+        // Carry handle, stamped grille, tuning marks and a telescoping aerial.
+        // Keep the original single collider so throwing and stacking still work.
+        var trim = new WeddingMesh();
+        trim.Thread(.007f,new Vector3(-.116f,.085f,0),new Vector3(-.116f,.139f,0),
+            new Vector3(-.102f,.153f,0),new Vector3(.083f,.153f,0),
+            new Vector3(.093f,.139f,0),new Vector3(.093f,.085f,0));
+        trim.Hoop(new Vector3(-.07f,0,.068f),.062f,.062f,.0034f);
+        for (int k=-7;k<=7;k++)
+        {
+            float h=k*.007f;
+            trim.Bar(new Vector3(-.07f,h,.069f),2*Mathf.Sqrt(.0031f-h*h),.0026f,.003f);
+        }
+        trim.Hoop(new Vector3(.089f,.02f,.07f),.027f,.027f,.0026f);
+        trim.Bar(new Vector3(.093f,.026f,.072f),.003f,.024f,.004f,-28);
+        for (int j=0;j<21;j++)trim.Bar(new Vector3(.023f+.0058f*j,-.039f,.063f),.0018f,j%5==0?.022f:.01f,.004f);
+        trim.Bar(new Vector3(.082f,-.059f,.062f),.119f,.004f,.005f);
+        trim.Bead(new Vector3(.164f,.424f,-.03f),.006f);
+        var chrome = Tinted(Color.white);
+        chrome.SetFloat("_EchoGlow",.46f);
+        chrome.SetFloat("_Cull",0);
+        trim.Show(root.transform,"Receiver trim",chrome);
     }
 
     // Pushing furniture by walking into it (newtons)
@@ -810,7 +866,7 @@ public partial class EchoGame : MonoBehaviour
 
         if (hit.collider.GetComponentInParent<Prop>() != null)
         {
-            Impact(at, 0.18f, hit.rigidbody != null ? hit.rigidbody.mass : 0.5f);
+            Impact(at, 0.18f, hit.rigidbody != null ? hit.rigidbody.mass : 0.5f, PersonalGain);
             return;
         }
 
@@ -821,11 +877,33 @@ public partial class EchoGame : MonoBehaviour
         if (mon != null) { mon.Touched(); return; }
 
         // Furniture thuds (and then scrapes by itself as it slides); walls and fixtures thud deeper
-        PlaySfx(furniture != null ? SoundFx.FurnitureThud : SoundFx.WallThud, at, 0.9f);
-        PlayerSound(at, BumpVolume);
+        PlaySfx(furniture != null ? SoundFx.FurnitureThud : SoundFx.WallThud, at, 0.9f*PersonalGain);
+        PlayerSound(at, BumpVolume*PersonalGain);
     }
 
     // ================================================================== interaction
+
+    bool listenOnly;
+    float blackout, nextFocusCue;
+    Component focusTarget, lastFocusTarget;
+
+    void SetListening(bool enabled)
+    {
+        listenOnly = enabled;
+        lastFocusTarget = null;
+        PlaySfx(SoundFx.Focus, head.position, .14f, 0f, enabled ? .58f : 1.45f);
+    }
+
+    // Mirror the actual interaction ray. These private cues never call PlayerSound,
+    // so they cannot create a reveal, alert the monster or travel to a co-op player.
+    void FocusCue(Component target, Vector3 point, float pitchScale)
+    {
+        focusTarget = target;
+        if (!listenOnly || target == lastFocusTarget || Time.time < nextFocusCue) return;
+        PlaySfx(SoundFx.Focus, point, .26f, 0f, pitchScale);
+        nextFocusCue = Time.time + .24f;
+        lastFocusTarget = target;
+    }
 
     void UpdateInteraction()
     {
@@ -843,7 +921,7 @@ public partial class EchoGame : MonoBehaviour
             else if (heldRadio != null)
             {
                 heldRadio.Step(volumeStep);
-                prompt = $"Holding radio — volume {heldRadio.volume * 100f:0}%  [scroll / [ ] ] adjust   [Left click] throw   [E] put down";
+                prompt = $"{heldRadio.Track}   /   {heldRadio.volume:P0}    Scroll to tune volume    Click to throw    E to drop";
             }
             else prompt = $"Holding {held.name}  —  [Left click] throw   [E] drop";
             if (Input.GetMouseButtonDown(0)) Release(head.forward * ThrowSpeed + Vector3.up * 0.8f);
@@ -854,24 +932,28 @@ public partial class EchoGame : MonoBehaviour
         if (!Physics.Raycast(head.position, head.forward, out var hit, ReachDistance, ~((1 << 2) | (1 << BallLayer)), QueryTriggerInteraction.Ignore))
             return;
 
+        if (StoryHit(hit, ePressed)) return;
+        if (Mode == WeddingMode && WeddingInteraction(hit, ePressed)) return;
+
         var door = hit.collider.GetComponentInParent<Door>();
         if (door != null)
         {
-            prompt = door.locked ? "[E] try the front door" : door.IsOpen ? "[E] close door" : "[E] open door";
+            FocusCue(door, hit.point, .72f);
+            prompt = door.locked ? StoryGoal() : door.IsOpen ? "[E] close door" : "[E] open door";
             if (ePressed)
             {
                 var knob = door.transform.position + door.transform.right * (DoorW - 0.1f) + Vector3.up * 1.0f;
                 var at = knob + (head.position - knob).normalized * 0.1f;
                 if (door.locked)
                 {
-                    PlaySfx(SoundFx.Rattle, knob, 0.7f);
-                    PlayerSound(at, DoorVolume + 0.1f);
+                    PlaySfx(SoundFx.Rattle, knob, 0.7f*PersonalGain);
+                    PlayerSound(at, (DoorVolume + 0.1f)*PersonalGain);
                 }
                 else
                 {
                     door.Toggle(body.transform.position);
-                    PlaySfx(SoundFx.Creak, knob, 0.5f, 0.12f);
-                    PlayerSound(at, DoorVolume);
+                    PlaySfx(SoundFx.Creak, knob, 0.5f*PersonalGain, 0.12f);
+                    PlayerSound(at, DoorVolume*PersonalGain);
                 }
             }
             return;
@@ -880,6 +962,7 @@ public partial class EchoGame : MonoBehaviour
         var petCat = hit.collider.GetComponent<Cat>();
         if (petCat != null)
         {
+            FocusCue(petCat, hit.point, 1.55f);
             prompt = "[E] pet the cat";
             if (ePressed) petCat.Pet();
             return;
@@ -888,11 +971,12 @@ public partial class EchoGame : MonoBehaviour
         var prop = hit.collider.GetComponentInParent<Prop>();
         if (prop != null)
         {
+            FocusCue(prop, hit.point, 1.1f);
             var radio = prop.GetComponent<Radio>();
             if (radio != null)
             {
                 radio.Step(volumeStep);
-                prompt = $"Radio — volume {radio.volume * 100f:0}%   [scroll / [ ] ] adjust   [E] pick up";
+                prompt = $"Radio   /   {radio.Track}   /   {radio.volume:P0}    Scroll for volume    E to pick up";
             }
             else prompt = $"[E] pick up {prop.displayName}";
             if (ePressed) Grab(prop.GetComponent<Rigidbody>());
@@ -1016,9 +1100,16 @@ public partial class EchoGame : MonoBehaviour
             if (Input.GetKeyDown(KeyCode.Alpha4) || Input.GetKeyDown(KeyCode.Keypad4)) { OpenCoopPage(); return; }
             if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Keypad1)) GoTo("house");
             if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2)) GoTo("meadow");
+            if (Input.GetKeyDown(KeyCode.Alpha5) || Input.GetKeyDown(KeyCode.Keypad5)) GoTo(WeddingMode);
+            if (Input.GetKeyDown(KeyCode.Alpha6) || Input.GetKeyDown(KeyCode.Keypad6)) GoTo(RainMode);
             return;
         }
         if (Input.GetKeyDown(KeyCode.Tab) && !selfTesting) { GoTo(null); return; }   // back to the title menu
+        UpdateScore();
+        if (Input.GetKeyDown(KeyCode.V)) SetListening(!listenOnly);
+        blackout = Mathf.MoveTowards(blackout, listenOnly ? 1f : 0f, Time.deltaTime * 3f);
+        Shader.SetGlobalFloat("_EchoBlackout", blackout);
+        if (Input.GetKeyDown(KeyCode.F3)) showMic = !showMic;
         if (UpdateCaught()) return;   // being caught: no control for a moment
         if (UpdateEscape()) return;   // made it outside
         if (Input.GetMouseButtonDown(0) && Cursor.lockState != CursorLockMode.Locked)
@@ -1035,8 +1126,10 @@ public partial class EchoGame : MonoBehaviour
         // Walk — slow, with gentle acceleration
         var input = new Vector3(Input.GetAxisRaw("Horizontal"), 0, Input.GetAxisRaw("Vertical"));
         if (input.sqrMagnitude > 1f) input.Normalize();
-        var wish = body.transform.TransformDirection(input) * WalkSpeed;
+        if (!selfTesting) silentWalk = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+        var wish = body.transform.TransformDirection(input) * PersonalSpeed;
         planarVel = Vector3.MoveTowards(planarVel, wish, WalkAccel * Time.deltaTime);
+        planarVel = Vector3.ClampMagnitude(planarVel,PersonalSpeed);
         fallSpeed = body.isGrounded ? -1f : fallSpeed - 9.81f * Time.deltaTime;
         var before = body.transform.position;
         body.Move((planarVel + Vector3.up * fallSpeed) * Time.deltaTime);
@@ -1053,8 +1146,8 @@ public partial class EchoGame : MonoBehaviour
                 strideDistance -= StrideLength;
                 leftFoot = !leftFoot;
                 var foot = Feet + body.transform.right * (leftFoot ? -0.12f : 0.12f);
-                PlaySfx(StepClip(foot), foot, FootstepGain, 0.08f);
-                PlayerSound(foot, FootstepVolume);
+                PlaySfx(StepClip(foot), foot, FootstepGain*PersonalGain, 0.08f);
+                PlayerSound(foot, FootstepVolume*PersonalGain);
             }
         }
 
@@ -1064,9 +1157,16 @@ public partial class EchoGame : MonoBehaviour
         head.localPosition = new Vector3(0, 1.6f - bob, 0) + shake;
         head.localRotation = Quaternion.Euler(pitch, 0, 0);
 
+        focusTarget = null;
+        manualCall = false;
         UpdateInteraction();
+        if (PlayerCaught) return;
+        if (Mode == WeddingMode) UpdateWedding();
+        UpdateStory();
+        if (focusTarget == null) lastFocusTarget = null;
         KickBalls();
         if (Mode == "meadow") UpdateMeadow();
+        if (Mode == RainMode) UpdateRainFloor();
 
         // Mic sensitivity: - / =
         if (Input.GetKeyDown(KeyCode.Minus)) micSensitivity = SavedMicSensitivity = micSensitivity / 1.25f;
@@ -1118,8 +1218,10 @@ public partial class EchoGame : MonoBehaviour
             voiceTimer = 0f;
             if (voicePeak > 0f)
             {
-                PlayerSound(Feet, voicePeak);
-                shownVolume = Mathf.Max(shownVolume, voicePeak);
+                float level=voicePeak*PersonalGain;
+                PlayerSound(Feet,level);
+                if (Mode == RainMode) IntercomSignal(head.position,level);
+                shownVolume = Mathf.Max(shownVolume,level);
             }
             voicePeak = 0f;
         }
@@ -1131,6 +1233,8 @@ public partial class EchoGame : MonoBehaviour
         float l = 0.299f * r + 0.587f * g + 0.114f * b;
         return new Color(l, l, l, a);
     }
+
+    bool showMic;
 
     void OnGUI()
     {
@@ -1148,50 +1252,59 @@ public partial class EchoGame : MonoBehaviour
             else { OnGUIMenu(); OnGUICoopHud(); }
             return;
         }
-        OnGUICoopHud();
-
-        float t = Time.time - startTime;
-        float a = Mathf.Clamp01(1f - (t - 8f) / 2f) * 0.75f;
-        if (a > 0f && Mode == "meadow")
+        bool help = Input.GetKey(KeyCode.H);
+        if (listenOnly && !help) return;
+        if (!listenOnly) OnGUICoopHud();
+        if (PlayerCaught) return;
+        OnGUIStory(help);
+        float a = help ? 1f : Mathf.Clamp01((7f - (Time.time - startTime)) * .6f);
+        if (a > 0)
         {
-            textStyle.normal.textColor = Gray(1f, 0.92f, 0.78f, a);
-            GUI.Label(new Rect(0, Screen.height * 0.6f, Screen.width, 160),
-                "A warm summer night.\nYour voice, your footsteps, the birds and the rain show you the world.\nFollow the stepping stones around the pond, or wander off among the trees.\n\n" +
-                "WASD walk  •  Mouse look  •  E pet the cat / pick things up  •  Tab menu  •  Esc quit",
-                textStyle);
-        }
-        else if (a > 0f)
-        {
-            textStyle.normal.textColor = Gray(0.7f, 0.85f, 1f, a);
-            GUI.Label(new Rect(0, Screen.height * 0.6f, Screen.width, 160),
-                "You are blind.\nSound is the only way to see — your voice, your footsteps, whatever you bump into or throw.\nThere is a radio on the table. Carry it, and scroll to turn it up or down.\nSomething else in this house hunts by sound. When it runs, it flickers.\nFind the way out: through the door at the end of the hallway, and all the way across the building.\n\n" +
-                "WASD walk  •  Mouse look  •  E open doors / pick up  •  Left click throw  •  Scroll radio volume  •  Tab menu  •  Esc quit",
-                textStyle);
+            string cue = StoryGoal();
+            string hint = micOk ? "Speak, or look down as you walk to see your footsteps." : "Look down as you walk to see your footsteps.";
+            string keys = help
+                ? "WASD   walk     /     Hold Shift   silent     /     Mouse   look     /     E   interact     /     Click   throw     /     Scroll   radio\n" +
+                  "Q   locate     /     J   replay log     /     V   sound only     /     M   score     /     F3   mic levels     /     -  =   sensitivity     /     Tab   menu     /     Esc   quit"
+                : hint + "     Shift   silent     /     V   sound only     /     Q   locate     /     Hold H   case notes";
+            textStyle.fontSize = Mathf.Clamp(Screen.width / 65, 13, 22);
+            textStyle.normal.textColor = new Color(1,1,1,.85f*a);
+            GUI.Label(new Rect(12, Screen.height*.69f, Screen.width-24, 96), cue + "\n" + keys, textStyle);
+            textStyle.fontSize = 22;
         }
 
+        if (listenOnly) return;
+        if (silentWalk)
+        {
+            promptStyle.normal.textColor = new Color(1,1,1,.58f);
+            GUI.Label(new Rect(0, Screen.height*.88f, Screen.width, 30), "S I L E N T    /    25%",promptStyle);
+        }
         if (prompt != "")
         {
             promptStyle.normal.textColor = Gray(0.75f, 0.9f, 1f, 0.55f);
             GUI.Label(new Rect(0, Screen.height * 0.55f, Screen.width, 30), prompt, promptStyle);
         }
 
-        // Voice stamina bar (bottom centre). The bright tick marks the loudest wave you can make right now.
+        // A breath meter only while speaking or recovering.
+        if (micOk && (stamina < .999f || shownVolume > .08f))
         {
-            float bw = 260, bh = 5, bx = (Screen.width - bw) / 2, by = Screen.height - 46;
-            var old = GUI.color;
-            GUI.color = Gray(1, 1, 1, 0.12f);
-            GUI.DrawTexture(new Rect(bx, by, bw, bh), Texture2D.whiteTexture);
-            GUI.color = exhausted ? Gray(1f, 0.35f, 0.3f, 0.7f) : Gray(0.55f, 0.85f, 1f, 0.55f);
-            GUI.DrawTexture(new Rect(bx, by, bw * stamina, bh), Texture2D.whiteTexture);
-            GUI.color = old;
-            promptStyle.normal.textColor = exhausted ? Gray(1f, 0.5f, 0.45f, 0.7f) : Gray(0.75f, 0.9f, 1f, 0.35f);
-            GUI.Label(new Rect(0, by - 24, Screen.width, 20),
-                exhausted ? "voice exhausted — stay quiet to recover" : $"voice   (max reach {RangeAtFullVolume * VolumeCap:0.0} m)",
-                promptStyle);
+            float yMic = Screen.height - 34;
+            var oldColor = GUI.color;
+            for (int j = -18; j <= 18; ++j)
+            {
+                float u = Mathf.Abs(j) / 18f;
+                float height = 2 + shownVolume * (1-u) * (12 + 9*Mathf.Cos(j*2.4f));
+                GUI.color = new Color(1,1,1, u <= stamina ? .68f : .16f);
+                GUI.DrawTexture(new Rect(Screen.width*.5f + j*5 - 1, yMic-height*.5f, 2, height), Texture2D.whiteTexture);
+            }
+            GUI.color = oldColor;
+            if (exhausted)
+            {
+                promptStyle.normal.textColor = Color.white;
+                GUI.Label(new Rect(0,yMic-35,Screen.width,24), "Stay quiet to catch your breath.", promptStyle);
+            }
         }
 
-        OnGUICaught();
-        // Small mic readout (debug for the proof of concept)
+        if (!showMic) return;
         float x = 16, y = Screen.height - 34, w = 180, h = 6;
         smallStyle.normal.textColor = Gray(1, 1, 1, 0.35f);
         GUI.Label(new Rect(x, y - 20, 1100, 20), micOk

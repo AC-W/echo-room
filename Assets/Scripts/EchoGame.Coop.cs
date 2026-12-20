@@ -16,8 +16,8 @@ public partial class EchoGame
     static bool CoopActive => CoopNet.I != null && CoopNet.I.role != CoopNet.Role.Off;
     static bool coopArgsHandled;
 
-    static byte ModeByte(string m) => m == "house" ? (byte)1 : m == "meadow" ? (byte)2 : (byte)0;
-    static string ModeName(byte b) => b == 1 ? "house" : b == 2 ? "meadow" : null;
+    static byte ModeByte(string m) => m == "house" ? (byte)1 : m == "meadow" ? (byte)2 : m == WeddingMode ? (byte)3 : m == RainMode ? (byte)4 : (byte)0;
+    static string ModeName(byte b) => b == 1 ? "house" : b == 2 ? "meadow" : b == 3 ? WeddingMode : b == 4 ? RainMode : null;
     static int SoundBlockMask => ~((1 << 1) | (1 << 2) | (1 << Cat.Layer));   // balls, players, creatures don't block
 
     readonly Dictionary<byte, Transform> avatars = new Dictionary<byte, Transform>();
@@ -105,6 +105,7 @@ public partial class EchoGame
         Prim(PrimitiveType.Sphere, root, new Vector3(0, 1.58f, 0.13f), new Vector3(0.08f, 0.06f, 0.08f), avatarMat);   // nose: which way they face
         foreach (var c in root.GetComponentsInChildren<Collider>()) Destroy(c);
         foreach (Transform t in root.GetComponentsInChildren<Transform>()) t.gameObject.layer = Cat.Layer;
+        TrackScanTarget(root);
         return root;
     }
 

@@ -1,0 +1,38 @@
+Echo Room | Sound credits
+
+Silas.wav and Borrowed.wav use Meow.ogg by Dan Crosby (Dcrosby).
+https://commons.wikimedia.org/wiki/File:Meow.ogg
+Edited, filtered and resampled. The imitation adds reversed and pitch-shifted layers.
+These two edits are CC BY-SA 3.0.
+https://creativecommons.org/licenses/by-sa/3.0/
+
+Call.wav and Trill.wav use Audio file of cat meowing by Yair Haklai.
+https://commons.wikimedia.org/wiki/File:Audio_file_of_cat_meowing.ogg
+Excerpts, filtered and resampled. Both edits are CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Song0.wav through Song5.wav use Male Blackbird song 01 by Tony Wills.
+https://commons.wikimedia.org/wiki/File:Male_Blackbird_song_01.ogg
+Excerpts, filtered and resampled. These edits are CC BY-SA 3.0.
+https://creativecommons.org/licenses/by-sa/3.0/
+
+Rasp0.wav through Rasp2.wav and Seize.wav incorporate Lion sound effect by Zagzav12.
+https://commons.wikimedia.org/wiki/File:Lion_sound_effect.wav
+CC0 1.0. Edited, retimed, filtered and layered with original audio.
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Line/Drip0.wav through Drip9.wav and Broadcast/Tile0.wav through Tile3.wav
+incorporate Water drops dripping by ZooFari.
+https://commons.wikimedia.org/wiki/File:Water_drops_dripping.ogg
+Excerpts trimmed, filtered, resampled and mixed with room reflections or
+footsteps. These edits and the accompanying drip preview are CC BY-SA 3.0.
+https://creativecommons.org/licenses/by-sa/3.0/
+
+Broadcast/Awning.wav, Line/GrassRain.wav and the accompanying drip preview
+use filtered, resampled and crossfaded excerpts from two rain recordings.
+Rain by ジダネ, public domain
+https://commons.wikimedia.org/wiki/File:Rain.ogg
+Sound of rain by Effib, CC BY-SA 3.0
+https://commons.wikimedia.org/wiki/File:Sound_of_rain.ogg
+These three mixes are CC BY-SA 3.0.
+https://creativecommons.org/licenses/by-sa/3.0/

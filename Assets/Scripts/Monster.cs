@@ -6,18 +6,18 @@ using UnityEngine;
 //    the open, much less through walls, and runs to where it came from.
 //  - It checks each noise once: after it has been to a spot it ignores sounds from there for a while and
 //    listens for something else.
-//  - The longer it runs toward a sound, the harder it "breathes": silent pulses that light it (and the room
+//  - The longer it runs toward a sound, the harder it "breathes": audible pulses that light the room (and objects
 //    around it) up, bigger and quicker the more worked up it is. Watch for them.
 //  - It opens doors, shoves furniture aside, and stoops under door frames.
 //  - It can't echolocate: if you stay silent, it can walk right past you (it only catches you by touch).
-public class Monster : MonoBehaviour
+public partial class Monster : MonoBehaviour
 {
     const int Layer = Cat.Layer;
-    const float WanderSpeed = 0.6f, StalkSpeed = 0.8f, RunSpeed = 1.6f, TurnSpeed = 170f;
+    const float WanderSpeed = 0.6f, StalkSpeed = 0.8f, RunSpeed = 2.05f, TurnSpeed = 170f;
     const float WakeAfter = 25f;               // stands in its corner this long at the start (unless woken by noise)
-    const float HearingFactor = 1.4f;          // hears a sound out to 1.4x the distance the sound lights up
+    const float HearingFactor = 1.85f;          // hears a sound out to 1.85x the distance the sound lights up
     const float WallMuffle = 0.45f;            // ...but less than half as far through a wall
-    const float CheckedRadius = 2.5f, CheckedFor = 40f;   // a spot it has checked: sounds within 2.5 m are ignored for 40 s
+    const float CheckedRadius = 2.5f, CheckedFor = 7f;   // a spot it has checked: sounds within 2.5 m are ignored for 7 s
     const float SameSourceRadius = 1.5f;       // more noise near where it's already heading = the same source
     const float BuildUp = 1f / 7f, CalmDown = 1f / 6f;    // breathing: all-out panting after ~7 s of running
     const float BreathWaveCalm = 0.1f, BreathWavePanting = 0.42f;    // pulses only once it's worked up: 1.2 m .. 5 m around it
@@ -28,7 +28,7 @@ public class Monster : MonoBehaviour
     const int AvoidMask = ~CreatureMask;
     const int SightMask = ~CreatureMask;
 
-    enum State { Dormant, Wander, Investigate, Search, OpenDoor }
+    enum State { Dormant, Wander, Investigate, Search, OpenDoor, Bait, Flank }
 
     // Stats for the self-test
     public int doorsOpened, heard, investigated, ignoredChecked, breaths, stoops;
@@ -37,13 +37,12 @@ public class Monster : MonoBehaviour
     public string Status => $"{state}" + (state == State.Investigate ? $" → {Vector3.Distance(transform.position, goal):0.0} m to go" : "") + $", breathing {breath * 100f:0}%";
     public string Debug => $"at {transform.position}, next {(path != null && path.Count > 0 ? path[0].p.ToString() + (path[0].door != null ? " (door)" : "") : "-")}, {(path != null ? path.Count : 0)} waypoints, stuck {stuckCount}";
     public bool IsAwake => state != State.Dormant;
-    public AudioClip ScreamClip => scream;
 
     EchoGame game;
     CharacterController cc;
     Transform model, upper, headT;
     float duck;                                 // 0 upright .. 1 folded over at the hips (doorways are 2.1 m, it is 2.15 m)
-    Transform[] arms, legs;
+
     State state = State.Dormant, resumeState;
     float stateTime, stateLength, wakeAt;
     List<EchoGame.Waypoint> path;
@@ -51,7 +50,6 @@ public class Monster : MonoBehaviour
     float goalLoudness, fallSpeed, strideDist, gait, moveSpeed, breath, nextBreath;
     Vector3 checkPos; float nextStuckCheck; int stuckCount; Vector3 detourDir; float detourUntil;
     readonly List<Vector4> checkedSpots = new List<Vector4>();   // xyz = where, w = ignored until
-    AudioClip scream;
 
     // ------------------------------------------------------------------ setup
 
@@ -62,56 +60,129 @@ public class Monster : MonoBehaviour
         gameObject.layer = Layer;
         home = transform.position;
         homeFwd = transform.forward;
-        scream = MonsterVoice.Scream();
+        receivers = FindObjectsByType<Radio>();
         wakeAt = Time.time + WakeAfter;
-        BuildBody(mat);
+        if (EchoGame.Mode == EchoGame.WeddingMode) BuildBride(mat);
+        else if (EchoGame.Mode == "house") BuildTenant(mat);
+        else BuildBody(mat);
     }
 
-    static Vector2 R(float w, float h) => new Vector2(w, h);
+    float rushUntil, flankCooldown;
+    bool imitate;
+    public int flanks, imitations;
+    public Vector3 LastHeard => lastNoise;
 
-    void BuildBody(Material mat)
+    // A solitary distant call is a chance to cut off an exit. The room and
+    // approach vector come from the sound alone, including thrown decoys.
+    bool TryFlank(Vector3 pos)
     {
-        model = new GameObject("model").transform;
-        model.SetParent(transform, false);
-
-        // Hunched, too-thin torso
-        var torso = ProcMesh.SmoothLoft(
-            new[] { new Vector3(0, 0.98f, 0), new Vector3(0, 1.18f, 0.01f), new Vector3(0, 1.42f, 0.04f), new Vector3(0, 1.58f, 0.08f), new Vector3(0, 1.66f, 0.12f), new Vector3(0, 1.76f, 0.16f), new Vector3(0, 1.84f, 0.2f) },
-            new[] { R(0.13f, 0.09f), R(0.095f, 0.065f), R(0.16f, 0.1f), R(0.19f, 0.1f), R(0.17f, 0.08f), R(0.045f, 0.045f), R(0.04f, 0.04f) });
-        upper = new GameObject("upper").transform;
-        upper.SetParent(model, false);
-        upper.localPosition = new Vector3(0, 1.0f, 0);
-        ProcMesh.Show("torso", upper, torso, mat, Layer, new Vector3(0, -1.0f, 0));
-
-        // Long, faceless head
-        headT = new GameObject("head").transform;
-        headT.SetParent(upper, false);
-        headT.localPosition = new Vector3(0, 0.86f, 0.21f);
-        var skull = ProcMesh.SmoothLoft(
-            new[] { new Vector3(0, -0.03f, -0.02f), new Vector3(0, 0.05f, 0f), new Vector3(0, 0.14f, 0.03f), new Vector3(0, 0.24f, 0.03f), new Vector3(0, 0.3f, 0f) },
-            new[] { R(0.04f, 0.04f), R(0.075f, 0.07f), R(0.085f, 0.08f), R(0.07f, 0.07f), R(0.035f, 0.035f) });
-        ProcMesh.Show("skull", headT, skull, mat, Layer);
-
-        arms = new Transform[2];
-        legs = new Transform[2];
-        for (int i = 0; i < 2; i++)
+        if (Time.time < flankCooldown || Flat(pos-transform.position).magnitude < 4.5f) return false;
+        int room = game.RoomAt(pos);
+        float best = float.MaxValue;
+        Vector3 hide = default;
+        foreach (var link in game.doorLinks)
         {
-            float s = i == 0 ? -1f : 1f;
-            // Arms hang almost to the knees, with long fingers
-            arms[i] = new GameObject("arm").transform;
-            arms[i].SetParent(upper, false);
-            arms[i].localPosition = new Vector3(s * 0.2f, 0.62f, 0.1f);
-            ProcMesh.Show("arm", arms[i], ProcMesh.SmoothLoft(
-                new[] { Vector3.zero, new Vector3(s * 0.04f, -0.4f, 0.02f), new Vector3(s * 0.06f, -0.8f, 0.05f), new Vector3(s * 0.065f, -0.87f, 0.06f), new Vector3(s * 0.07f, -1.03f, 0.07f) },
-                new[] { R(0.045f, 0.045f), R(0.032f, 0.032f), R(0.023f, 0.021f), R(0.035f, 0.014f), R(0.02f, 0.007f) }, 4, 10), mat, Layer);
-
-            legs[i] = new GameObject("leg").transform;
-            legs[i].SetParent(model, false);
-            legs[i].localPosition = new Vector3(s * 0.1f, 1.0f, 0);
-            ProcMesh.Show("leg", legs[i], ProcMesh.SmoothLoft(
-                new[] { Vector3.zero, new Vector3(s * 0.01f, -0.47f, 0.05f), new Vector3(s * 0.01f, -0.93f, -0.02f), new Vector3(s * 0.01f, -0.965f, 0.12f), new Vector3(s * 0.01f, -0.972f, 0.2f) },
-                new[] { R(0.065f, 0.065f), R(0.045f, 0.045f), R(0.03f, 0.03f), R(0.035f, 0.014f), R(0.02f, 0.008f) }, 4, 10), mat, Layer);
+            if (link.a != room && link.b != room) continue;
+            Vector3 inward = link.a == room ? -link.normal : link.normal;
+            Vector3 side = Vector3.Cross(Vector3.up,inward);
+            foreach (float sign in new[] {-1f,1f})
+            {
+                Vector3 spot = link.center + inward*.9f + sign*side*.86f;
+                spot.y = .05f;
+                float range = Flat(spot-pos).magnitude;
+                if (range < 1.35f || range > 8 || game.RoomAt(spot)!=room) continue;
+                if (Physics.CheckCapsule(spot+Vector3.up*.35f,spot+Vector3.up*1.45f,.29f,AvoidMask)) continue;
+                float cost = Flat(spot-transform.position).magnitude + .45f*range;
+                if (cost < best) { hide=spot; best=cost; }
+            }
         }
+        if (best==float.MaxValue) return false;
+        var route = game.PlanPath(transform.position,hide,true);
+        if (route == null) return false;
+        path=route;
+        goal=hide;
+        flankCooldown=Time.time+14;
+        flanks++;
+        Enter(State.Flank,12);
+        return true;
+    }
+
+    Radio[] receivers;
+    Vector3 lastNoise, previousStep;
+    float lastHeard = -100, answerGap = .45f;
+    int taps;
+    public int predictions, replies, radiosCut;
+    public bool Hunting => state == State.Investigate || (state == State.OpenDoor && resumeState == State.Investigate);
+    public bool Waiting => state == State.Bait;
+
+    // Two consecutive displacements in the same direction suggest a moving
+    // source. Predict from those samples alone. Turning or stopping fools it.
+    Vector3 Track(Vector3 pos)
+    {
+        float gap = Time.time - lastHeard;
+        Vector3 step = Flat(pos - lastNoise);
+        Vector3 lead = Vector3.zero;
+        if (gap > .14f && gap < 2.5f && step.magnitude > .21f && step.magnitude < 2.8f)
+        {
+            answerGap = Mathf.Clamp(gap, .29f, .92f);
+            if (Vector3.Dot(previousStep.normalized, step.normalized) > .45f)
+            {
+                lead = Vector3.ClampMagnitude((step + previousStep) * (.85f / gap), 2.3f);
+                Vector3 shoulder = pos + Vector3.up * .6f;
+                if (Physics.SphereCast(shoulder,.26f,lead.normalized,out var hit,lead.magnitude,AvoidMask))
+                    lead = lead.normalized * Mathf.Max(0,hit.distance - .12f);
+                if (lead.magnitude > .2f) predictions++;
+            }
+            previousStep = step;
+        }
+        else previousStep = Vector3.zero;
+        lastNoise = pos;
+        lastHeard = Time.time;
+        return pos + lead;
+    }
+
+    void LayTrap()
+    {
+        imitate = state == State.Flank || investigated % 2 == 1;
+        checkedSpots.Add(new Vector4(lastNoise.x,lastNoise.y,lastNoise.z,Time.time + CheckedFor));
+        investigated++;
+        goalLoudness = 0;
+        taps = 0;
+        foreach (var radio in receivers)
+        {
+            if (!radio || Vector3.Distance(radio.transform.position,transform.position + Vector3.up*.8f) > 1.65f) continue;
+            Vector3 hand = transform.position + Vector3.up * 1.25f;
+            Vector3 toRadio = radio.transform.position - hand;
+            // The receiver itself can be the first collider hit.
+            if (Physics.Raycast(hand, toRadio.normalized, out var hit, toRadio.magnitude, SightMask,
+                QueryTriggerInteraction.Ignore) && hit.collider.GetComponentInParent<Radio>() != radio) continue;
+            if (!radio.CutPower()) continue;
+            radiosCut++;
+            game.PlaySfx(MonsterVoice.Cut,radio.transform.position,.68f);
+            game.MakeSound(radio.transform.position,.28f,1,1.2f,true,false,true);
+        }
+        Enter(State.Bait, 4.6f);
+    }
+
+    void Answer()
+    {
+        if (imitate && taps==0 && stateTime>.54f)
+        {
+            game.PlaySfx(bride ? game.Lament : tenant ? whispers[3] : MonsterVoice.Borrowed,headT.position,.71f,.02f);
+            game.MakeSound(headT.position,.47f,.9f,1.8f,true,false,true);
+            imitations++;
+            taps=2;
+        }
+        // Return two knocks at the cadence of the last trail, then hold still.
+        if (taps < 2 && stateTime >= .72f + taps * answerGap)
+        {
+            var at = headT.position;
+            game.PlaySfx(MonsterVoice.Answer,at,.64f,.015f,taps == 0 ? .91f : .73f);
+            game.MakeSound(at,.31f,.86f,1.45f,true,false,true);
+            taps++;
+            replies++;
+        }
+        if (stateTime > stateLength) PickWander();
     }
 
     // ------------------------------------------------------------------ senses
@@ -119,32 +190,48 @@ public class Monster : MonoBehaviour
     /// A sound happened somewhere in the house.
     public void Hear(Vector3 pos, float volume)
     {
-        if (game.PlayerCaught || !enabled) return;
+        if (game.PlayerCaught || !enabled || (bride && game.BrideCalling)) return;
         Vector3 ear = headT.position;
         float d = Vector3.Distance(pos, ear);
-        float radius = EchoGame.SoundRange * volume * HearingFactor;
+        float radius = EchoGame.SoundRange * volume * HearingFactor * (Waiting ? 1.85f : 1);
         if (d > radius) return;
         if (d > radius * WallMuffle && Blocked(pos + Vector3.up * 0.1f, ear)) return;
         float loudness = volume * (1f - d / radius);
 
         // Already been there: it wants a different sound
-        if (AlreadyChecked(pos)) { ignoredChecked++; return; }
+        if (AlreadyChecked(pos) && !(Waiting && stateTime > .58f && volume > .09f)) { ignoredChecked++; return; }
 
         if (state == State.Dormant) wakeAt = 0f;
+        // While circling, update the trail without snapping to every pulse.
+        if (state==State.Flank && Flat(pos-lastNoise).magnitude < SameSourceRadius && volume<.88f)
+        {
+            Track(pos);
+            return;
+        }
         bool busy = state == State.Investigate || state == State.OpenDoor;
-        if (busy && Flat(pos - goal).magnitude < SameSourceRadius)
+        if (busy && Flat(pos - lastNoise).magnitude < SameSourceRadius)
         {
             // Same source still making noise: home in on it
-            goal = pos;
+            goal = Track(pos);
             goalLoudness = Mathf.Max(goalLoudness, loudness);
             if (state == State.Investigate) Replan();
             return;
         }
         if (busy && loudness < goalLoudness * 0.7f) return;   // keeps going after the louder lead
 
+        bool answering = Waiting;
+        bool firstCall = !busy && !answering && state != State.Flank && Time.time-lastHeard > 3;
+        if (answering)
+        {
+            rushUntil=Time.time+2.45f;
+            game.PlaySfx(MonsterVoice.Skitter,headT.position,.68f);
+            previousStep=Vector3.zero;
+        }
+        game.Accent(answering ? .95f : .49f);
         heard++;
-        goal = pos;
+        goal = Track(pos);
         goalLoudness = loudness;
+        if (firstCall && TryFlank(pos)) return;
         if (state == State.OpenDoor) { resumeState = State.Investigate; return; }   // finishes opening first
         Replan();
         if (path != null && state != State.Investigate) Enter(State.Investigate, 40f);
@@ -191,7 +278,7 @@ public class Monster : MonoBehaviour
 
     // ------------------------------------------------------------------ breathing
 
-    /// Its "breathing" (silent) quickens the longer it runs; every breath is a visible pulse around it,
+    /// Its breathing quickens the longer it runs; every breath is a visible pulse around it,
     /// bigger and more frequent the more worked up it is.
     void Breathe(float dt)
     {
@@ -199,13 +286,15 @@ public class Monster : MonoBehaviour
         float target = running ? 1f : state == State.Wander ? 0.15f : 0f;
         breath = Mathf.MoveTowards(breath, target, dt * (target > breath ? BuildUp : CalmDown));
         peakBreath = Mathf.Max(peakBreath, breath);
-        if (Time.time < nextBreath) return;
+        if (Waiting || Time.time < nextBreath) return;
         if (breath < PulseFrom) { nextBreath = Time.time + 0.5f; return; }
 
         Vector3 mouth = headT.position + headT.forward * 0.12f;
+        var intake = bride ? game.Lament : tenant ? whispers[breaths%3] : MonsterVoice.Intakes[breaths % 3];
+        game.PlaySfx(intake,mouth,.36f + .32f*breath,.06f,.74f + .38f*breath);
         game.MakeSound(mouth, Mathf.Lerp(BreathWaveCalm, BreathWavePanting, (breath - PulseFrom) / (1f - PulseFrom)), 0.7f, -1f, true, false, true);
         breaths++;
-        nextBreath = Time.time + Mathf.Lerp(3.6f, 0.55f, breath) * Random.Range(0.9f, 1.1f);
+        nextBreath = Time.time + Mathf.Lerp(4.1f, 1.87f, breath) * Random.Range(0.9f, 1.1f);
     }
 
     // ------------------------------------------------------------------ public
@@ -218,7 +307,7 @@ public class Monster : MonoBehaviour
         cc.enabled = false;
         transform.SetPositionAndRotation(p, Quaternion.Euler(0, yawDeg, 0));
         cc.enabled = true;
-        path = null; breath = 0f;
+        path = null; breath = 0f; moveSpeed = 0; detourUntil = 0;
         Enter(State.Search, 1.5f);
     }
 
@@ -237,10 +326,14 @@ public class Monster : MonoBehaviour
         transform.rotation = Quaternion.LookRotation(homeFwd);
         cc.enabled = true;
         path = null;
+        moveSpeed = 0; detourUntil = 0;
         state = State.Dormant;
         wakeAt = Time.time + 15f;
         goalLoudness = 0f;
         breath = 0f;
+        rushUntil=flankCooldown=0;
+        lastHeard = -100;
+        previousStep = Vector3.zero;
         checkedSpots.Clear();
     }
 
@@ -254,7 +347,9 @@ public class Monster : MonoBehaviour
 
     void Update()
     {
+        if (game.PlayerCaught) return;
         float dt = Time.deltaTime;
+        if (bride && game.BrideCalling) { AnimateBride(dt); return; }
         stateTime += dt;
         goalLoudness *= Mathf.Exp(-dt / 6f);   // an old lead fades, so newer sounds can pull it away
         Vector3 wish = Vector3.zero;
@@ -272,17 +367,24 @@ public class Monster : MonoBehaviour
                 if (path == null || path.Count == 0 || stateTime > stateLength) PickWander();
                 break;
 
+            case State.Flank:
+                speed = 1.48f;
+                wish = Follow(.45f);
+                if (state==State.Flank && (path==null || path.Count==0 || stateTime>stateLength)) LayTrap();
+                break;
+
             case State.Investigate:
-                speed = Mathf.Lerp(StalkSpeed, RunSpeed, breath);   // the more worked up, the faster
+                speed = Time.time < rushUntil ? 3.45f : Mathf.Lerp(StalkSpeed, RunSpeed, breath);   // the more worked up, the faster
                 wish = Follow(0.5f);
                 if (path == null || path.Count == 0 || stateTime > stateLength)
                 {
-                    // Got there: this spot is done; stand and listen for something else
-                    checkedSpots.Add(new Vector4(goal.x, goal.y, goal.z, Time.time + CheckedFor));
-                    investigated++;
-                    goalLoudness = 0f;
-                    Enter(State.Search, Random.Range(2.5f, 4f));
+                    LayTrap();
                 }
+                break;
+
+            case State.Bait:
+                Face(lastNoise-transform.position,dt);
+                Answer();
                 break;
 
             case State.Search:
@@ -301,15 +403,12 @@ public class Monster : MonoBehaviour
 
         Move(wish, speed, dt);
         Breathe(dt);
-        Animate(dt);
+        if (bride) AnimateBride(dt);
+        else if (tenant) AnimateTenant(dt);
+        else Animate(dt);
 
-        // Caught you?
-        var player = game.PlayerBody;
-        if (player != null && state != State.Dormant && !game.PlayerCaught)
-        {
-            Vector3 off = player.position - transform.position; off.y = 0;
-            if (off.magnitude < CatchDistance) game.Caught();
-        }
+        // Player contact is handled only by the two collision callbacks.
+        // Never sample the listener position when deciding where to move.
 
         // Caught the cat? It doesn't survive.
         var cat = game.TheCat;
@@ -346,6 +445,7 @@ public class Monster : MonoBehaviour
                     var knob = w.door.center + Vector3.up * 1.0f;
                     game.PlaySfx(SoundFx.Creak, knob, 0.6f, 0.05f, 0.75f);
                     game.MakeSound(knob, 0.25f, 1f, -1f, true, false, true);
+                    game.Accent(.78f);
                     doorsOpened++;
                     resumeState = state;
                     Enter(State.OpenDoor, 1.1f);
@@ -385,7 +485,8 @@ public class Monster : MonoBehaviour
         {
             strideDist = 0f;
             Vector3 foot = transform.position + Vector3.up * 0.1f + transform.right * (Random.value < 0.5f ? -0.1f : 0.1f);
-            game.PlaySfx(SoundFx.Footsteps[Random.Range(0, SoundFx.Footsteps.Length)], foot, 0.9f, 0.05f, 0.7f);
+            game.PlaySfx(bride ? game.Silk : state==State.Flank || Hunting ? MonsterVoice.Skitter : MonsterVoice.Drag,
+                foot, state==State.Flank ? .26f : .64f, .12f, .79f + breath*.24f);
             game.MakeSound(foot, StepVolume, 0.6f, -1f, true, false, true);
         }
 
@@ -446,36 +547,4 @@ public class Monster : MonoBehaviour
         hit.rigidbody.AddForceAtPosition(d.normalized * 260f * (Time.deltaTime / Time.fixedDeltaTime), hit.point, ForceMode.Force);
     }
 
-    void Animate(float dt)
-    {
-        gait += moveSpeed * dt * 4.2f;
-        float k = Mathf.Clamp01(moveSpeed / 0.6f);
-        float swing = Mathf.Sin(gait) * 22f * k;
-        legs[0].localRotation = Quaternion.Euler(swing, 0, 0);
-        legs[1].localRotation = Quaternion.Euler(-swing, 0, 0);
-        float dangle = Mathf.Sin(Time.time * 1.3f) * 3f;
-        arms[0].localRotation = Quaternion.Euler(-swing * 0.4f - 6f + dangle, 0, -4f);
-        arms[1].localRotation = Quaternion.Euler(swing * 0.4f - 6f - dangle, 0, 4f);
-
-        bool listening = state == State.Search || state == State.Dormant;
-        float roll = state == State.Search ? Mathf.Sin(stateTime * 0.9f) * 28f : 0f;
-        float headPitch = state == State.Dormant ? 30f : breath > 0.55f ? -8f : 6f;
-        headT.localRotation = Quaternion.Slerp(headT.localRotation, Quaternion.Euler(headPitch - duck * 40f, 0, roll), dt * 4f);   // face stays forward while stooped
-        float lean = breath > 0.55f ? 10f : listening ? 0f : 4f;
-        model.localRotation = Quaternion.Slerp(model.localRotation, Quaternion.Euler(lean, 0, 0), dt * 2f);
-
-        // Fold over at the hips to fit under door frames (looks for anything low within reach ahead/above)
-        bool low = false;
-        foreach (float ahead in new[] { 0f, 0.45f, 0.9f })
-        {
-            Vector3 o = transform.position + transform.forward * ahead + Vector3.up * 1.2f;
-            if (Physics.SphereCast(o, 0.15f, Vector3.up, out _, 1.05f, AvoidMask, QueryTriggerInteraction.Ignore)) { low = true; break; }
-        }
-        float was = duck;
-        duck = Mathf.MoveTowards(duck, low ? 1f : 0f, dt * (low ? 2.2f : 1.0f));
-        if (was < 0.9f && duck >= 0.9f) stoops++;
-        float d = Mathf.SmoothStep(0f, 1f, duck);
-        upper.localRotation = Quaternion.Euler(d * 52f, 0, 0);
-        model.localPosition = new Vector3(0, -Mathf.Abs(Mathf.Sin(gait)) * 0.03f * k, 0);
-    }
 }

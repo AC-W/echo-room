@@ -88,7 +88,7 @@ public class Bird : MonoBehaviour
         var clips = MeadowSounds.Songs[species];
         var clip = clips[Random.Range(0, clips.Length)];
         float d = Vector3.Distance(transform.position, game.PlayerHead);
-        game.PlaySfx(clip, transform.position, species == 4 ? 0.45f : 0.6f, 0.04f, 1f, d < 6f);
+        game.PlaySfx(clip, transform.position, species == 4 ? .32f : .42f, .035f, .87f + species*.055f, d < 6f);
         songs++;
         game.birdSongs++;
         if (d < GlowWithin) StartCoroutine(SongGlow(clip.length));

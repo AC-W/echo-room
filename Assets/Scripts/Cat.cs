@@ -5,7 +5,7 @@ using UnityEngine;
 // It roams between rooms (only through open doors), sits for a while, goes over to small
 // objects and swats them off tables, meows now and then, and bolts if you walk into it.
 // It moves almost silently: only tiny glimmers under its paws. Its meows light up the area around it.
-public class Cat : MonoBehaviour
+public partial class Cat : MonoBehaviour
 {
     public const int Layer = 4;                 // its own layer, so it can ignore the balls
     const float WalkSpeed = 0.6f, RunSpeed = 2.4f, TurnSpeed = 260f;
@@ -22,8 +22,7 @@ public class Cat : MonoBehaviour
 
     EchoGame game;
     CharacterController cc;
-    Transform model, tailPivot, headT;
-    Transform[] legs;                            // FL, FR, BL, BR pivots
+    Transform model, headT;
     State state = State.Idle;
     float stateTime, stateLength;
     List<EchoGame.Waypoint> path;
@@ -44,59 +43,8 @@ public class Cat : MonoBehaviour
         cc = GetComponent<CharacterController>();
         gameObject.layer = Layer;
 
-        // Model pivots around the hind legs, so tilting it makes the cat sit or rear up
-        model = new GameObject("model").transform;
-        model.SetParent(transform, false);
-        model.localPosition = new Vector3(0, 0, -0.12f);
-        Vector3 o = new Vector3(0, 0, 0.12f);    // offset from pivot back to the cat's centre
-
-        // Smooth body, from the base of the tail to the top of the neck (control points: z, y, half-width, half-height)
-        var body = ProcMesh.SmoothLoft(
-            new[] { P(-0.215f, 0.215f), P(-0.175f, 0.215f), P(-0.10f, 0.21f), P(0f, 0.2f), P(0.10f, 0.215f), P(0.17f, 0.235f), P(0.22f, 0.27f), P(0.255f, 0.30f) },
-            new[] { R(0.03f, 0.03f), R(0.075f, 0.08f), R(0.085f, 0.09f), R(0.08f, 0.09f), R(0.075f, 0.09f), R(0.065f, 0.075f), R(0.045f, 0.05f), R(0.035f, 0.04f) });
-        ProcMesh.Show("body", model, body, mat, Layer, o);
-
-        // Head: rounded skull narrowing to a small muzzle, with two thin pointed ears
-        headT = new GameObject("head").transform;
-        headT.SetParent(model, false);
-        headT.localPosition = o + new Vector3(0, 0.31f, 0.28f);
-        var skull = ProcMesh.SmoothLoft(
-            new[] { new Vector3(0, 0, -0.065f), new Vector3(0, 0.005f, -0.045f), new Vector3(0, 0.005f, -0.01f), new Vector3(0, -0.002f, 0.025f), new Vector3(0, -0.012f, 0.05f), new Vector3(0, -0.016f, 0.068f) },
-            new[] { R(0.02f, 0.02f), R(0.05f, 0.047f), R(0.06f, 0.054f), R(0.052f, 0.045f), R(0.034f, 0.03f), R(0.018f, 0.016f) });
-        ProcMesh.Show("skull", headT, skull, mat, Layer);
-        foreach (float side in new[] { -1f, 1f })
-        {
-            var ear = ProcMesh.SmoothLoft(
-                new[] { new Vector3(side * 0.03f, 0.03f, -0.012f), new Vector3(side * 0.037f, 0.06f, -0.01f), new Vector3(side * 0.045f, 0.088f, -0.006f) },
-                new[] { R(0.022f, 0.008f), R(0.013f, 0.005f), R(0.002f, 0.002f) }, 3, 8);
-            ProcMesh.Show("ear", headT, ear, mat, Layer);
-        }
-
-        // Legs: slim front legs, hind legs with a thigh and a backward-bending hock. Each pivots at the top.
-        legs = new Transform[4];
-        var front = ProcMesh.SmoothLoft(
-            new[] { new Vector3(0, 0.02f, 0), new Vector3(0, -0.08f, 0.005f), new Vector3(0, -0.17f, 0.01f), new Vector3(0, -0.19f, 0.025f), new Vector3(0, -0.195f, 0.042f) },
-            new[] { R(0.03f, 0.032f), R(0.02f, 0.022f), R(0.015f, 0.016f), R(0.018f, 0.012f), R(0.011f, 0.007f) }, 3, 10);
-        var hind = ProcMesh.SmoothLoft(
-            new[] { new Vector3(0, 0.01f, 0), new Vector3(0, -0.07f, 0.035f), new Vector3(0, -0.13f, -0.03f), new Vector3(0, -0.185f, -0.005f), new Vector3(0, -0.195f, 0.02f), new Vector3(0, -0.198f, 0.037f) },
-            new[] { R(0.042f, 0.05f), R(0.028f, 0.03f), R(0.017f, 0.017f), R(0.015f, 0.014f), R(0.018f, 0.012f), R(0.01f, 0.007f) }, 3, 10);
-        Vector3[] hips = { new Vector3(-0.042f, 0.2f, 0.16f), new Vector3(0.042f, 0.2f, 0.16f), new Vector3(-0.05f, 0.2f, -0.12f), new Vector3(0.05f, 0.2f, -0.12f) };
-        for (int i = 0; i < 4; i++)
-        {
-            legs[i] = new GameObject("leg").transform;
-            legs[i].SetParent(model, false);
-            legs[i].localPosition = o + hips[i];
-            ProcMesh.Show("limb", legs[i], i < 2 ? front : hind, mat, Layer);
-        }
-
-        // Tail: a tapering tube re-bent every frame
-        tailPivot = new GameObject("tail").transform;
-        tailPivot.SetParent(model, false);
-        tailPivot.localPosition = o + new Vector3(0, 0.215f, -0.2f);
-        tailMesh = new Mesh { name = "tail" };
-        tailMesh.MarkDynamic();
-        ProcMesh.Show("tail", tailPivot, tailMesh, mat, Layer);
-        BendTail(0f, 0f);
+        BuildCat(mat);
+        Animate(0);
         nextMeow = Time.time + Random.Range(4f, 9f);
         nextHunt = Time.time + Random.Range(6f, 12f);
         Enter(State.Idle, Random.Range(1.5f, 3f));
@@ -106,22 +54,6 @@ public class Cat : MonoBehaviour
 
     static Vector3 P(float z, float y) => new Vector3(0, y, z);
     static Vector2 R(float w, float h) => new Vector2(w, h);
-
-    Mesh tailMesh;
-    readonly Vector3[] tailPts = new Vector3[7];
-    readonly Vector2[] tailRadii = { R(0.019f, 0.019f), R(0.017f, 0.017f), R(0.016f, 0.016f), R(0.015f, 0.015f), R(0.014f, 0.014f), R(0.012f, 0.012f), R(0.008f, 0.008f) };
-
-    // Tail curve: back and up from the rump, with a sideways sway that travels to the tip
-    void BendTail(float swayPhase, float swayAmount)
-    {
-        for (int i = 0; i < tailPts.Length; i++)
-        {
-            float s = i / (float)(tailPts.Length - 1);
-            float x = Mathf.Sin(swayPhase - s * 2.2f) * swayAmount * s;
-            tailPts[i] = new Vector3(x, 0.03f * s + 0.2f * s * s, -0.05f - 0.22f * s + 0.08f * s * s * s);
-        }
-        ProcMesh.Fill(tailMesh, ProcMesh.Smooth(tailPts, 3), ProcMesh.SmoothRadii(tailRadii, 3), 8);
-    }
 
     Transform Part(PrimitiveType type, Transform parent, Vector3 pos, Vector3 scale, Material mat, Vector3 euler = default)
     {
@@ -365,6 +297,7 @@ public class Cat : MonoBehaviour
         cc.Move((transform.forward * moveSpeed + Vector3.up * fallSpeed) * dt);
         Vector3 moved = transform.position - before; moved.y = 0;
         travelled += moved.magnitude;
+        gait += moved.magnitude / Mathf.Lerp(.54f,.83f,Mathf.InverseLerp(WalkSpeed,RunSpeed,moveSpeed));
 
         // Paws: barely a sound, just a glimmer underfoot
         pawDistance += moved.magnitude;
@@ -448,26 +381,5 @@ public class Cat : MonoBehaviour
         game.PlaySfx(clip, headT.position, 0.75f, 0.06f * pitch);
         game.MakeSound(headT.position, volume);
         meows++;
-    }
-
-    void Animate(float dt)
-    {
-        // Gait: diagonal legs swing together
-        gait += moveSpeed * dt * 9f;
-        float swing = Mathf.Clamp01(moveSpeed / WalkSpeed) * 28f;
-        float s = Mathf.Sin(gait) * swing;
-        bool sitting = state == State.Idle && stateTime > 0.4f;
-        pose = Mathf.MoveTowards(pose, sitting ? 1f : 0f, dt * 3f);
-        float tilt = -22f * pose - 55f * rear;
-        model.localRotation = Quaternion.Euler(tilt, 0, 0);
-        model.localPosition = new Vector3(0, Mathf.Abs(Mathf.Sin(gait)) * 0.008f * Mathf.Clamp01(moveSpeed), -0.12f);
-
-        legs[0].localRotation = Quaternion.Euler(s - tilt * (rear > 0 ? 0.3f : 0f), 0, 0);
-        legs[1].localRotation = Quaternion.Euler(-s + (rear > 0.5f ? -70f : 0f), 0, 0);   // right paw swipes when rearing
-        legs[2].localRotation = Quaternion.Euler(-s - tilt, 0, 0);                         // hind legs stay planted
-        legs[3].localRotation = Quaternion.Euler(s - tilt, 0, 0);
-
-        tailPivot.localRotation = Quaternion.Euler(tilt * -0.6f, 0, 0);
-        BendTail(Time.time * (state == State.Flee ? 7f : 1.8f), state == State.Idle ? 0.09f : 0.05f);
     }
 }

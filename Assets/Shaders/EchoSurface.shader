@@ -1,14 +1,15 @@
-// Every surface is pure black until a sound reaches it.
-// Each sound is a sphere that expands from where it was made (mouth, feet, bump point)
-// out to a maximum radius set by its volume. A bright wavefront sweeps across surfaces;
-// behind it the room's contours (edges, silhouettes, a faint grid) glow, cooling from
-// white-cyan to deep blue as they fade.
+// Sound paints a short crest and a longer, warped afterimage on the surfaces it reaches.
 Shader "Echo/Surface"
 {
     Properties
     {
+        [HideInInspector] _ScanSlot ("Scan slot", Float) = 0
+        [HideInInspector] _Capture ("Capture", Float) = 0
         _EchoColor ("Echo Color", Color) = (0.6, 0.85, 1, 1)
         _EchoReach ("Hears sounds this many times further", Float) = 1
+        _WetTile ("Rain on tile", Float) = 0
+        [HideInInspector] _Tenant ("Tenant", Float) = 0
+        [HideInInspector] _Coat ("Cat coat", Float) = 0
         _EchoGlow ("Solid glow (for tiny objects)", Float) = 0
         _EchoStealth ("Not lit by its own (monster-made) sounds", Float) = 0
         _MainTex ("Pixel texture (imported models)", 2D) = "white" {}
@@ -22,19 +23,23 @@ Shader "Echo/Surface"
         {
             Cull [_Cull]
             CGPROGRAM
+            float _EchoBlackout, _ScanSlot, _Capture;
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 4.5
             #include "UnityCG.cginc"
+            #include "Tenant.cginc"
+            float _Tenant, _Coat;
 
             #define MAX_SOUNDS 96
 
             // Set from C# (EchoGame)
             float4 _SoundPos[MAX_SOUNDS];    // xyz = origin, w = start time
             float4 _SoundParams[MAX_SOUNDS]; // x = max radius, y = intensity (0 = unused), z = wave speed (negative = no occlusion), w = lifetime
+            float _SoundCurl[MAX_SOUNDS];
             float _EchoNow;
             float4 _EchoColor;
-            float _EchoReach, _EchoGlow, _EchoStealth;
+            float _EchoReach, _EchoGlow, _EchoStealth, _WetTile;
             // Imported pixel-art models: their texture (point-sampled, greyscale) gives the lit surface its detail,
             // and transparent texels (leaf cut-outs) are holes
             sampler2D _MainTex;
@@ -76,12 +81,20 @@ Shader "Echo/Surface"
                 return o;
             }
 
-            float gridLine (float coord, float spacing, float widthPx)
+            // Soft interference lines bending around the origin of the strongest return.
+            // World-space phase keeps a fading impression fixed when the listener turns.
+            float ripples(float3 q, float pixel, float tension)
             {
-                float c = coord / spacing;
-                float f = abs(frac(c - 0.5) - 0.5);
-                float w = max(fwidth(c), 1e-5);
-                return 1 - smoothstep(0, w * widthPx, f);
+                float r = length(q);
+                float3 u = q / max(.04,r);
+                float2 spun = float2(u.x*u.x-u.z*u.z,2*u.x*u.z);
+                float curl = spun.x*sin(1.8*r + u.y*4) + spun.y*cos(1.8*r + u.y*4);
+                float fold = sin(3.7*q.x + 2.1*q.y + sin(q.z*4)) * cos(q.z*2 - q.y*2);
+                float phase = r*5.6 + (.28 + tension*.56)*curl + .16*fold + .06*sin(q.y*9+q.x*6);
+                float bandDistance = abs(frac(phase+.5)-.5);
+                float width = clamp(pixel*3.3,.012,.45);
+                float fine = 1-smoothstep(.012-width,.034+width,bandDistance);
+                return (fine*.72 + .28*exp2(-bandDistance*12)) * (1-smoothstep(.14,.45,width));
             }
 
             float4 frag (v2f i) : SV_Target
@@ -95,14 +108,31 @@ Shader "Echo/Surface"
                 if (_EchoDistancePass > 0.5)
                     return float4(distance(i.wpos, _EchoProbePos.xyz) / DEPTH_SCALE, 0, 0, 1);
 
+                // Only the sound probe sees the live mesh. Never let its moving
+                // depth silhouette cut a hole through an earlier impression.
+                clip(_ScanSlot + .5);
+                if (_EchoBlackout >= 1) return float4(0,0,0,1);
                 float3 nrm = normalize(i.wn);
+                if (_Capture > 0)
+                {
+                    float3 view = normalize(_WorldSpaceCameraPos - i.wpos);
+                    float contour = pow(1 - saturate(abs(dot(view,nrm))), 2.3);
+                    float sheen = pow(saturate(dot(nrm,normalize(view+float3(.6,.8,-.2)))),15);
+                    float g = _Capture * (.084 + .68*contour + .75*sheen + .14*abs(nrm.y));
+                    return float4(g.xxx,1);
+                }
                 float3 lookupPos = i.wpos + nrm * 0.04; // normal offset against self-occlusion
 
+                float strongest = 0, curlAmount = 0;
+                float3 source = 0;
+                float pixel = max(length(ddx(i.wpos)),length(ddy(i.wpos)));
                 float reveal = 0;   // lingering visibility of contours
                 float front  = 0;   // the moving wavefront
 
+                int first = max(0, (int)_ScanSlot - 1);
+                int endSlot = _ScanSlot > 0 ? first + 1 : MAX_SOUNDS;
                 [loop]
-                for (int k = 0; k < MAX_SOUNDS; k++)
+                for (int k = first; k < endSlot; k++)
                 {
                     float4 p = _SoundParams[k];
                     if (p.y <= 0) continue;
@@ -135,21 +165,20 @@ Shader "Echo/Surface"
                         if (heard <= 0.001) continue;
                     }
 
-                    // The reveal spreads outward at the sound's speed (no visible ring): each spot
-                    // fades in softly when the sound reaches it, then fades out over the lifetime.
                     float localAge = age - d / p.z;
-                    if (localAge < 0) continue;
-                    // (sensitive surfaces stay bright almost to the edge of their extended reach)
-                    float reach  = 1 - smoothstep(p.x * lerp(0.45, 0.8, saturate(_EchoReach - 1)), p.x, d);
-                    float fadeIn = smoothstep(0, 0.35, localAge);
-                    float life   = 1 - localAge / p.w;
-                    if (life <= 0) continue;
-                    life = life * life;
-
-                    reveal += fadeIn * reach * life * p.y * heard;
+                    if (localAge < 0 || localAge >= p.w) continue;
+                    float reach = 1 - smoothstep(p.x * lerp(.45,.8,saturate(_EchoReach-1)), p.x, d);
+                    float life = 1 - localAge / p.w;
+                    float energy = reach * p.y * heard * life * life;
+                    if (energy > strongest) { strongest = energy; source = s.xyz; curlAmount = _SoundCurl[k]; }
+                    // The strongest arrival wins so overlapping voices cannot flood the room.
+                    float crest = smoothstep(0,.024,localAge) * (1 - smoothstep(.024,.115,localAge));
+                    float tail = 1 - smoothstep(0,.05,abs(localAge-.165));
+                    front = max(front, (crest + .24*tail) * energy);
+                    reveal += smoothstep(0,.09,localAge) * energy;
                 }
 
-                if (_RainActive > 0.5)
+                if (_RainActive > 0.5 && _ScanSlot == 0)
                 {
                     [loop]
                     for (int r = 0; r < MAX_DROPS; r++)
@@ -165,9 +194,10 @@ Shader "Echo/Surface"
                     }
                 }
 
+                if (_ScanSlot > 0) clip(max(reveal, front) - .002);
                 if (reveal <= 0.002 && front <= 0.002 && _EchoAmbient <= 0) return float4(0, 0, 0, 1);
                 reveal *= 1 + _EchoGlow * 1.6;   // tiny glowing objects (the balls) shine brighter
-                reveal = min(reveal, 1.5);
+                reveal = 1 - exp2(-1.9 * reveal);
                 front  = min(front, 1.5);
 
                 float3 n = normalize(i.wn);
@@ -176,25 +206,34 @@ Shader "Echo/Surface"
                 // Face edges (primitive UVs run 0..1 per face) -> object outlines
                 float2 fw = max(fwidth(i.uv), 1e-5);
                 float2 e2 = min(i.uv, 1 - i.uv) / fw;
-                float edge = _UseTex > 0.5 ? 0 : 1 - smoothstep(1.0, 2.5, min(e2.x, e2.y));   // (atlas UVs: no face edges)
+                float edge = _UseTex > 0.5 ? 0 : 1 - smoothstep(.35, 1.65, min(e2.x, e2.y));   // (atlas UVs: no face edges)
 
-                // Silhouettes of round shapes
-                float rim = pow(1 - saturate(abs(dot(n, v))), 5) * 0.6;
-
-                float lines = max(max(edge, rim), _EchoGlow);
-
-                // Fresh echoes are white-cyan, fading ones cool to deep blue
-                float heat = saturate(reveal);
-                float3 deep  = _EchoColor.rgb * lerp(float3(0.25, 0.45, 0.9), float3(0.5, 0.45, 0.42), _EchoCozy);
-                float3 fresh = lerp(_EchoColor.rgb, lerp(float3(1, 1, 1), float3(1, 0.9, 0.75), _EchoCozy), 0.35);
-                float3 tint  = lerp(deep, fresh, heat * heat);
-
-                // No grid: revealed surfaces glow softly (a little brighter at glancing angles, for shape),
-                // and edges / silhouettes stand out on top
-                float fill = 0.2 + 0.12 * (1 - saturate(abs(dot(n, v))));
-                if (_UseTex > 0.5) fill = 0.06 + 0.75 * dot(tex.rgb, float3(0.299, 0.587, 0.114));   // the pixel texture is the detail
-                float3 col = tint * reveal * (lines * 0.85 + fill)
-                           + fresh * front * (0.18 + lines * 0.9);
+                float grazing = 1 - saturate(abs(dot(n,v)));
+                float rim = grazing * grazing;
+                float rings = ripples(i.wpos-source,pixel,curlAmount) * smoothstep(0,.08,strongest);
+                float detail = _UseTex > .5 ? .45 + dot(tex.rgb,float3(.299,.587,.114)) : 1;
+                float reflectance = clamp(dot(_EchoColor.rgb,float3(.299,.587,.114)),.32,1);
+                float contour = max(max(edge, rim * .74), _EchoGlow);
+                float memory = reveal * (.049 + .08*grazing + contour*.88 + rings*.43*reveal);
+                float arrival = front * (.16 + .78*rings + .53*contour);
+                float3 col = (memory + arrival) * reflectance * detail;
+                // The balcony reflects only a sound that has reached it. Keep
+                // the ripple field fixed in world space as this return fades.
+                if (_WetTile > .5 && n.y > .9)
+                {
+                    float2 q = i.wpos.xz;
+                    float2 grid = abs(frac(q/.45+.5)-.5)*.45;
+                    float grout = 1-smoothstep(.002,.006+pixel,min(grid.x,grid.y));
+                    float pool = sin(q.x*2.3+sin(4*q.y))+.42*sin(13*q.y+q.x)+.21*sin(25*q.x+17*q.y);
+                    float wet = smoothstep(-.44,.48,pool + .6*q.y-1);
+                    float2 cell = floor(q*1.6);
+                    float hash = frac(sin(dot(cell,float2(36.7,81.4)))*2753.4);
+                    float radius = length(frac(q*1.6)-.5+.3*float2(hash-.5,frac(hash*17)-.5));
+                    float band = abs(radius-(.13+.2*hash));
+                    float drop = (1-smoothstep(.004,.021+pixel,min(band,abs(band-.054))))*step(.38,hash);
+                    float glint = pow(abs(sin(q.x*4.2+sin(q.y*43+q.x*8)*.35)),16);
+                    col += (.17*grout+wet*(.1+.21*glint+.49*drop))*(reveal+.7*front)*(1-smoothstep(.03,.15,pixel));
+                }
 
                 if (_EchoAmbient > 0)
                 {
@@ -209,7 +248,30 @@ Shader "Echo/Surface"
                 }
                 // No colour anywhere: everything is shades of grey
                 float g = dot(col, float3(0.299, 0.587, 0.114));
-                return float4(g, g, g, 1);
+                if (_Coat > .5)
+                {
+                    // Broken tabby bars and a fine lay of fur that travel with
+                    // the frozen mesh. Neither can light up outside the return.
+                    float3 p=mul(unity_WorldToObject,float4(i.wpos,1)).xyz;
+                    if (_Coat>2.5) p.z*=.089;
+                    float2 fur=float2(p.x+p.z*.34,p.y+p.z*.17);
+                    float fibers=TenantNoise(float2(fur.x*1360,fur.y*162));
+                    float bend=TenantNoise(fur*46);
+                    bool felineFace=_Coat>1.5 && _Coat<2.5;
+                    float phase=felineFace?abs(p.x)*319+p.y*47 : p.z*116+p.y*33;
+                    float stripe=smoothstep(.35,.93,cos(phase+2*bend+.81*fibers));
+                    float white=felineFace?smoothstep(.04,.07,p.z-.5*abs(p.x)) : 0;
+                    float coat=.145+.19*fibers+.55*rim+.09*bend;
+                    coat=lerp(coat*(1-.71*stripe),.6,white);
+                    g=(reveal+front)*coat*.79+g*.29;
+                }
+                if (_Tenant > .5)
+                {
+                    float3 face=mul(unity_WorldToObject,float4(i.wpos,1)).xyz;
+                    float shape=TenantSkin(face,.5+.31*abs(dot(n,v))+.17*rim,0);
+                    g=(reveal+front)*shape*.86+g*.17;
+                }
+                return float4(g.xxx * (1 - _EchoBlackout), 1);
             }
             ENDCG
         }

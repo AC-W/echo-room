@@ -96,7 +96,7 @@ public partial class EchoGame
         Link(houseDoor, new Vector3(WingX0, 0, 1f), Vector3.right, 2, first + Id(0, entryRow));
 
         // The way out
-        MakeDoor(exitZ, x1, false);
+        houseExit = MakeDoor(exitZ, x1, false, true);
         Box(shell, new Vector3(x1 + 0.9f, -0.05f, exitZ), new Vector3(1.6f, 0.1f, 2.6f));   // step outside
         OutsideX = x1 + 0.4f;
 

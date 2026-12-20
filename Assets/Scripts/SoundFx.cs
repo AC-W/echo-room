@@ -1,13 +1,13 @@
 using System;
 using UnityEngine;
 
-// All game sounds are synthesised at startup, so the project needs no audio files.
+// Generated effects and field recordings. See Acoustic/CREDITS.txt.
 public static class SoundFx
 {
     const int Rate = 44100;
 
     public static AudioClip[] Footsteps, Knocks, Meows;
-    public static AudioClip Mrrp;
+    public static AudioClip Mrrp, Focus;
     public static AudioClip WallThud, FurnitureThud, Scrape, Creak, Rattle, CaneTap, RadioLoop, BallTick, Pour;
 
     static System.Random rng = new System.Random(1234);
@@ -15,18 +15,17 @@ public static class SoundFx
 
     public static void Build()
     {
+        // A soft, pitched contact cue for audio-only interaction.
+        Focus = Make("focus", .16f, t =>
+        {
+            float phase = 2 * Mathf.PI * 610f * t;
+            float envelope = Mathf.Clamp01(t / .006f) * Mathf.Exp(-29f * t);
+            return envelope * (Mathf.Sin(phase) + .25f * Mathf.Sin(phase * 2.02f));
+        });
+
         Footsteps = new AudioClip[4];
         for (int i = 0; i < Footsteps.Length; i++)
-        {
-            float f = 70f + i * 7f;
-            float lp = 0f;
-            Footsteps[i] = Make("footstep" + i, 0.16f, t =>
-            {
-                lp += 0.12f * (Noise() - lp);                       // muffled scuff
-                float thump = Mathf.Sin(2 * Mathf.PI * f * t) * Mathf.Exp(-t * 32f);
-                return 0.75f * thump + 1.6f * lp * Mathf.Exp(-t * 45f);
-            });
-        }
+            Footsteps[i] = Resources.Load<AudioClip>("Acoustic/Floor" + i);
 
         float lp2 = 0f;
         WallThud = Make("wallthud", 0.45f, t =>
@@ -91,41 +90,14 @@ public static class SoundFx
             return t < 0.52f ? 0.7f * hit : 0f;
         });
 
-        // Radio: an eerie little music-box tune, band-limited like a cheap speaker, with hiss and crackle.
-        // 8 s loop; every component completes whole cycles so it loops seamlessly.
-        float[] melody = { 440f, 523.25f, 659.25f, 587.33f, 493.88f, 523.25f, 392f, 440f,
-                           440f, 659.25f, 783.99f, 698.46f, 659.25f, 587.33f, 523.25f, 493.88f };
-        float hp = 0f, lpR = 0f, crackle = 0f;
-        RadioLoop = Make("radio", 8f, t =>
-        {
-            int idx = Mathf.FloorToInt(t / 0.5f) % melody.Length;
-            float nt = t - idx * 0.5f;
-            float f = melody[idx];
-            float note = (Mathf.Sin(2 * Mathf.PI * f * t) + 0.3f * Mathf.Sin(2 * Mathf.PI * 2 * f * t)) * Mathf.Exp(-nt * 5f);
-            float drone = 0.35f * Mathf.Sin(2 * Mathf.PI * 110f * t) * (0.7f + 0.3f * Mathf.Sin(2 * Mathf.PI * 0.25f * t));
-            float s = 0.6f * note + drone;
-            // cheap-speaker band limit
-            lpR += 0.3f * (s - lpR);
-            hp += 0.02f * (lpR - hp);
-            float band = lpR - hp;
-            // hiss and the odd crackle
-            if (rng.NextDouble() < 0.0004) crackle = 1f;
-            crackle *= 0.985f;
-            return band + 0.04f * Noise() + 0.5f * crackle * Noise();
-        });
+        RadioLoop = Resources.Load<AudioClip>("Acoustic/Receiver");
 
         CaneTap = Make("canetap", 0.18f, t =>
             Mathf.Sin(2 * Mathf.PI * 1450f * t) * Mathf.Exp(-t * 55f) + 0.6f * Noise() * Mathf.Exp(-t * 160f));
 
-        // Cat: meows are a gliding voice (harmonics) shaped by a vowel moving from "ee" through "ah" to "ow"
-        Meows = new AudioClip[3];
-        float[] meowLen = { 0.75f, 0.55f, 1.0f }, meowPitch = { 1f, 1.18f, 0.88f };
-        for (int i = 0; i < Meows.Length; i++)
-        {
-            float len = meowLen[i], pm = meowPitch[i];
-            Meows[i] = Meow("meow" + i, len, pm, 0f);
-        }
-        Mrrp = Meow("mrrp", 0.32f, 1.1f, 26f);   // short trilled greeting when petted
+        Meows = new[] { Resources.Load<AudioClip>("Acoustic/Silas"),
+            Resources.Load<AudioClip>("Acoustic/Trill"), Resources.Load<AudioClip>("Acoustic/Call") };
+        Mrrp = Meows[1];
 
         // One small plastic ball bouncing: a hollow "tik"
         BallTick = Make("balltick", 0.07f, t =>
@@ -156,34 +128,6 @@ public static class SoundFx
             return s;
         });
     }
-
-    static AudioClip Meow(string name, float len, float pitchMul, float trillHz)
-    {
-        float phase = 0f, breath = 0f;
-        return Make(name, len, t =>
-        {
-            float u = t / len;                                   // 0..1 through the meow
-            // Pitch: rises, peaks a third of the way in, falls away at the end
-            float f0 = pitchMul * (520f + 330f * Mathf.Sin(Mathf.PI * Mathf.Min(1f, u * 1.4f)) - 90f * u);
-            phase += f0 / Rate;
-            // Vowel formants glide "ee" -> "ah" -> "ow"
-            float f1 = u < 0.4f ? Mathf.Lerp(350f, 850f, u / 0.4f) : Mathf.Lerp(850f, 450f, (u - 0.4f) / 0.6f);
-            float f2 = u < 0.4f ? Mathf.Lerp(2300f, 1350f, u / 0.4f) : Mathf.Lerp(1350f, 900f, (u - 0.4f) / 0.6f);
-            float s = 0f;
-            for (int k = 1; k <= 14; k++)
-            {
-                float fk = f0 * k;
-                float g = Mathf.Exp(-Sq((fk - f1) / 260f)) + 0.7f * Mathf.Exp(-Sq((fk - f2) / 380f)) + 0.04f;
-                s += g / Mathf.Sqrt(k) * Mathf.Sin(2 * Mathf.PI * k * phase);
-            }
-            breath += 0.3f * (Noise() - breath);
-            float env = Mathf.Clamp01(t / 0.05f) * Mathf.Clamp01((len - t) / (len * 0.35f));
-            float trill = trillHz > 0f ? 0.55f + 0.45f * Mathf.Sin(2 * Mathf.PI * trillHz * t) : 1f;
-            return (s + 0.25f * breath) * env * trill;
-        });
-    }
-
-    static float Sq(float x) => x * x;
 
     static AudioClip Make(string name, float seconds, Func<float, float> sample)
     {

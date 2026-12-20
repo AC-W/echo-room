@@ -50,6 +50,12 @@ public partial class EchoGame
         {
             switch (raw.Trim())
             {
+                case "story": yield return StoryTests(); break;
+                case "echo": yield return TestEcho(); break;
+                case "radio": yield return TestBroadcast(); break;
+                case "tenant": yield return FilmTenant(); break;
+                case "wedding": yield return TestWedding(); break;
+                case "last": yield return FilmLastEcho(); break;
                 case "cat": yield return StartCoroutine(TestCatLook()); break;
                 case "monster": yield return StartCoroutine(TestMonster()); break;
                 case "escape": yield return StartCoroutine(TestEscape()); break;
@@ -63,6 +69,155 @@ public partial class EchoGame
         }
         Debug.Log("[SelfTest] done");
         Application.Quit();
+    }
+
+    // -selftest echo, optionally with -meadow. Leave ambient sources running.
+    IEnumerator TestEcho()
+    {
+        if (Mode == "house") Teleport(new Vector3(-5.5f,.05f,-5.3f), 12f, 14f);
+        else if (Mode == WeddingMode) WeddingSpawn();
+        else if (Mode == RainMode) RainSpawn();
+        else Teleport(meadowStartPos, meadowStartYaw, 17f);
+        yield return null;
+        float start = Time.time;
+        MakeSound(Feet, 1f, heard: false);
+        foreach (int ms in new[] { 450, 950, 1500, 2400, 4300, 8000 })
+        {
+            while (Time.time - start < ms * .001f) yield return null;
+            CaptureEcho(Shot($"{Mode}_echo_{ms}.png"));
+            yield return null;
+        }
+        SetListening(true);
+        MakeSound(Feet, 1f, heard: false);
+        yield return new WaitForSeconds(1.3f);
+        CaptureEcho(Shot($"{Mode}_listen.png"));
+        SetListening(false);
+        yield return new WaitForSeconds(.45f);
+        CaptureEcho(Shot($"{Mode}_restored.png"));
+        if (Mode == "house")
+        {
+            yield return TestScanMotion();
+            yield return TestHunt();
+            yield return TestBlindHunt();
+        }
+    }
+
+    IEnumerator TestBlindHunt()
+    {
+        if (PlayerCaught) yield return new WaitForSeconds(4);
+        monster.ResetToCorner();
+        monster.PlaceAt(new Vector3(-4,.05f,1),90);
+        Teleport(new Vector3(-2,.05f,1), -90, 0);
+        int caught = timesCaught;
+        yield return new WaitForSeconds(.75f);
+        Debug.Log($"[Blind] silent player in front, hunting={monster.Hunting}, caught={timesCaught-caught}");
+        // A crash on the opposite side of the listener. Wait for its lure.
+        Teleport(new Vector3(-7,.05f,1),90,0);
+        var crash = new Vector3(2,.15f,1);
+        MakeSound(crash,1);
+        float until = Time.time+16;
+        while (!monster.Waiting && Time.time<until) yield return null;
+        yield return new WaitForSeconds(1.1f);
+        Debug.Log($"[Blind] flanks={monster.flanks} imitations={monster.imitations} drawn away={monster.transform.position.x > -4} at={monster.transform.position}");
+        var decoy = monster.transform.position + Vector3.right * 1.2f;
+        MakeSound(decoy,.95f);
+        yield return new WaitForSeconds(.1f);
+        Debug.Log($"[Blind] took decoy={Vector3.Distance(monster.LastHeard,decoy)<.01f} rush={monster.Hunting}");
+        monster.ResetToCorner();
+        monster.PlaceAt(new Vector3(-4,.05f,1),90);
+        Teleport(new Vector3(-2,.05f,1),-90,0);
+        MakeSound(Feet,1);
+        until = Time.time+5;
+        while (!PlayerCaught && Time.time<until) yield return null;
+        Debug.Log($"[Blind] contact capture={PlayerCaught}");
+        if (!PlayerCaught) Caught();
+        yield return new WaitForSeconds(.62f);
+        CaptureEcho(Shot("seize.png"));
+        yield return new WaitForSeconds(3.2f);
+        Debug.Log($"[Blind] reset={!PlayerCaught && !monster.IsAwake} mask={head.GetComponent<Camera>().cullingMask}");
+    }
+
+    IEnumerator TestHunt()
+    {
+        var receiver = FindAnyObjectByType<Radio>();
+        var rb = receiver.GetComponent<Rigidbody>();
+        rb.isKinematic = true;
+        receiver.volume = 0;
+        receiver.transform.position = new Vector3(-1,.84f,1);
+        Teleport(new Vector3(3,.05f,1),-90,1);
+        monster.PlaceAt(new Vector3(-5,.05f,1),90);
+        for (int i=0;i<3;i++)
+        {
+            MakeSound(new Vector3(-3.4f + .55f*i,.1f,1),.68f);
+            yield return new WaitForSeconds(.5f);
+        }
+        receiver.volume = .6f;
+        float timeout = Time.time + 10;
+        while (!monster.Waiting && Time.time < timeout) yield return null;
+        yield return new WaitForSeconds(1.95f);
+        Debug.Log($"[Hunt] predictions={monster.predictions} knocks={monster.replies} radios={monster.radiosCut} waiting={monster.Waiting} score={foundation.volume}/{bowed.volume}/{pulse.volume}");
+        LookAt(monster.transform.position + Vector3.up*1.25f,0);
+        MakeSound(head.position,1f,heard:false);
+        yield return new WaitForSeconds(1.38f);
+        CaptureEcho(Shot("hunter.png"));
+        MakeSound(Feet,1);
+        yield return new WaitForSeconds(1);
+        Debug.Log($"[Hunt] following answer={monster.Hunting} score={foundation.volume}/{bowed.volume}/{pulse.volume}");
+    }
+
+    // A moving target isolated above the level. It reaches centre before the
+    // pulse arrives, then moves right. Only a second pulse may reveal the right.
+    IEnumerator TestScanMotion()
+    {
+        Vector3 eye = Vector3.up * 100;
+        var marker = Prim(PrimitiveType.Cube, null, eye + new Vector3(-1,0,3), Vector3.one * .6f);
+        Destroy(marker.GetComponent<Collider>());
+        TrackScanTarget(marker);
+        MakeSound(eye, 1f, occlude: false, heard: false);
+        yield return new WaitForSeconds(.2f);
+        marker.position += Vector3.right;
+        yield return new WaitForSeconds(.95f);
+        void Record(string label)
+        {
+            var pos = head.position;
+            var rotation = head.rotation;
+            head.SetPositionAndRotation(eye, Quaternion.identity);
+            CaptureEcho(Shot("scan_" + label + ".png"));
+            head.SetPositionAndRotation(pos, rotation);
+        }
+        Record("hit");
+        marker.position += Vector3.right;
+        yield return new WaitForSeconds(.45f);
+        Record("moved");
+        MakeSound(eye, 1f, occlude: false, heard: false);
+        yield return new WaitForSeconds(1.15f);
+        Record("second");
+        Destroy(marker.gameObject);
+    }
+
+    // Batch players can have a black backbuffer. Render the real camera offscreen.
+    void CaptureEcho(string path)
+    {
+        var cam = head.GetComponent<Camera>();
+        var previous = RenderTexture.active;
+        var target = cam.targetTexture;
+        var rt = RenderTexture.GetTemporary(1600, 900, 24);
+        var frame = new Texture2D(rt.width, rt.height, TextureFormat.RGB24, false);
+        try
+        {
+            cam.targetTexture = rt;
+            cam.Render();
+            RenderTexture.active = rt;
+            frame.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+            System.IO.File.WriteAllBytes(path, frame.EncodeToPNG());
+        }
+        finally
+        {
+            cam.targetTexture = target;
+            RenderTexture.active = previous;
+            RenderTexture.ReleaseTemporary(rt);
+            Destroy(frame);
+        }
     }
 
     // The meadow: counts, birdsong over a while, a walk along the path, rain, frame time, screenshots
@@ -224,6 +379,10 @@ public partial class EchoGame
     // Walk down the hallway, open the front door, step outside, then play again
     IEnumerator TestEscape()
     {
+        InspectStation(devices[0]);
+        InspectStation(devices[1]);
+        InspectStation(devices[2]);
+        foreach(int n in new[]{4,6,7,1})NumberKey(n);
         Teleport(new Vector3(OutsideX - 2.0f, 0.05f, WingZ0 + WingCell / 2), 90f, 0f);    // last room, facing the way out
         yield return new WaitForSeconds(0.5f);
         var front = FindObjectsByType<Door>(FindObjectsSortMode.None);

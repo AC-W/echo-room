@@ -19,6 +19,7 @@ public class Door : MonoBehaviour
 
     public void Toggle(Vector3 from)
     {
+        if (locked) return;
         if (IsOpen) { target = 0f; return; }
         float side = Vector3.Dot(from - transform.position, transform.forward);
         target = side >= 0f ? OpenAngle : -OpenAngle;

@@ -1,7 +1,6 @@
-using System.Collections.Generic;
 using UnityEngine;
 
-// Every sound of the meadow, synthesized: five kinds of birdsong, soft steps on grass, rain, a breeze,
+// Blackbird and rainfall recordings with synthesized footsteps on grass, a breeze,
 // crickets, a frog, wing flutters, wind chimes and a crackling fire.
 public static class MeadowSounds
 {
@@ -19,18 +18,16 @@ public static class MeadowSounds
     public static void Build()
     {
         rng = new System.Random(21);
-        Songs = new AudioClip[5][];
-        for (int s = 0; s < 5; s++)
-        {
-            Songs[s] = new AudioClip[3];
-            for (int v = 0; v < 3; v++) Songs[s][v] = Song($"{SpeciesNames[s]} {v}", SongNotes(s));
-        }
+        // Six different phrases, shared across the flock.
+        var songs = new AudioClip[6];
+        for (int i=0; i<songs.Length; i++) songs[i] = Resources.Load<AudioClip>("Acoustic/Song" + i);
+        Songs = new[] { songs, songs, songs, songs, songs };
         GrassSteps = new AudioClip[4];
         for (int i = 0; i < 4; i++) GrassSteps[i] = GrassStep(i);
         float[] scale = { 1046.5f, 1174.7f, 1318.5f, 1568f, 1760f, 2093f };   // pentatonic: always sounds nice
         Chimes = new AudioClip[scale.Length];
         for (int i = 0; i < scale.Length; i++) Chimes[i] = Chime(scale[i]);
-        RainLoop = Rain();
+        RainLoop = Resources.Load<AudioClip>("Line/GrassRain");
         WindLoop = Wind();
         FireLoop = Fire();
         Cricket = MakeCricket();
@@ -39,77 +36,6 @@ public static class MeadowSounds
     }
 
     // ------------------------------------------------------------------ birds
-
-    struct Note { public float t0, dur, f0, f1, vib, amp, buzz; }
-
-    static List<Note> SongNotes(int species)
-    {
-        var n = new List<Note>();
-        float t = 0.02f;
-        switch (species)
-        {
-            case 0: // robin: a run of bright, gliding notes
-                for (int i = 0, c = rng.Next(6, 10); i < c; i++)
-                {
-                    float d = R(0.06f, 0.14f), f = R(2200f, 3700f);
-                    n.Add(new Note { t0 = t, dur = d, f0 = f, f1 = f * R(0.8f, 1.25f), amp = R(0.7f, 1f) });
-                    t += d + R(0.02f, 0.06f);
-                }
-                break;
-            case 1: // bluebird: two or three soft whistles, each a little lower
-                float wf = R(3000f, 3400f);
-                for (int i = 0, c = rng.Next(2, 4); i < c; i++)
-                {
-                    float d = R(0.28f, 0.42f);
-                    n.Add(new Note { t0 = t, dur = d, f0 = wf, f1 = wf * 0.93f, vib = 6f, amp = 0.8f });
-                    t += d + 0.12f; wf *= R(0.84f, 0.92f);
-                }
-                break;
-            case 2: // goldfinch: a quick sweet trill
-                int chirps = rng.Next(12, 19);
-                for (int i = 0; i < chirps; i++)
-                {
-                    float u = i / (float)chirps;
-                    n.Add(new Note { t0 = t, dur = 0.045f, f0 = 4400f, f1 = 3300f, amp = Mathf.Sin(Mathf.PI * (0.15f + 0.85f * u)) });
-                    t += 1f / 16f;
-                }
-                break;
-            case 3: // sparrow: a couple of clear notes, then a buzzy trill
-                n.Add(new Note { t0 = t, dur = 0.12f, f0 = 2800f, f1 = 2900f, amp = 0.9f }); t += 0.17f;
-                n.Add(new Note { t0 = t, dur = 0.12f, f0 = 3500f, f1 = 3450f, amp = 0.9f }); t += 0.2f;
-                for (int i = 0, c = rng.Next(8, 12); i < c; i++) { n.Add(new Note { t0 = t, dur = 0.03f, f0 = 5200f, f1 = 4700f, amp = 0.7f, buzz = 0.3f }); t += 0.042f; }
-                break;
-            default: // dove: low, soft cooing
-                float[] durs = { 0.25f, 0.45f, 0.3f, 0.3f };
-                float[] f0s = { 480f, 560f, 465f, 455f }, f1s = { 520f, 500f, 455f, 440f };
-                for (int i = 0; i < 4; i++) { n.Add(new Note { t0 = t, dur = durs[i] * R(0.9f, 1.1f), f0 = f0s[i], f1 = f1s[i], vib = 4f, amp = 0.6f, buzz = 0.25f }); t += durs[i] + 0.12f; }
-                break;
-        }
-        return n;
-    }
-
-    static AudioClip Song(string name, List<Note> notes)
-    {
-        float len = 0f;
-        foreach (var nt in notes) len = Mathf.Max(len, nt.t0 + nt.dur);
-        int n = (int)((len + 0.05f) * Rate);
-        var o = new float[n];
-        foreach (var nt in notes)
-        {
-            int a = (int)(nt.t0 * Rate), b = Mathf.Min(n, (int)((nt.t0 + nt.dur) * Rate));
-            double ph = 0;
-            for (int i = a; i < b; i++)
-            {
-                float u = (i - a) / (float)(b - a), lt = (i - a) / (float)Rate;
-                float f = Mathf.Lerp(nt.f0, nt.f1, u) * (1f + 0.025f * Mathf.Sin(2 * Mathf.PI * nt.vib * lt));
-                ph += 2 * Mathf.PI * f / Rate;
-                float env = Mathf.Pow(Mathf.Sin(Mathf.PI * u), 0.7f) * nt.amp;
-                float s = Mathf.Sin((float)ph) + 0.12f * Mathf.Sin(2f * (float)ph) + nt.buzz * Mathf.Sin(3f * (float)ph);
-                o[i] += s * env;
-            }
-        }
-        return Clip(name, o, 0.85f);
-    }
 
     static AudioClip MakeFlutter()
     {
@@ -185,31 +111,6 @@ public static class MeadowSounds
     }
 
     // ------------------------------------------------------------------ weather & home
-
-    static AudioClip Rain()
-    {
-        return Loop("rain", 6f, t =>
-        {
-            float w = Noise();
-            rainLp1 += 0.08f * (w - rainLp1);
-            rainLp2 += 0.45f * (w - rainLp2);
-            float s = rainLp1 * 1.5f + (w - rainLp2) * 0.22f;
-            // Individual drops pattering on leaves and grass
-            if (rng.NextDouble() < 170.0 / Rate && drops.Count < 24) drops.Add(new Vector3(R(1400f, 4600f), R(120f, 380f), R(0.08f, 0.45f)));
-            for (int k = drops.Count - 1; k >= 0; k--)
-            {
-                var d = drops[k];
-                s += Mathf.Sin(dropPhase[k % 24] += 2 * Mathf.PI * d.x / Rate) * d.z;
-                d.z *= 1f - d.y / Rate;
-                drops[k] = d;
-                if (d.z < 0.005f) drops.RemoveAt(k);
-            }
-            return s;
-        }, 0.8f);
-    }
-    static float rainLp1, rainLp2;
-    static readonly List<Vector3> drops = new List<Vector3>();
-    static readonly float[] dropPhase = new float[24];
 
     static AudioClip Wind()
     {

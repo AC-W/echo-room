@@ -34,7 +34,8 @@ public partial class EchoGame
     const float FireflyRate = MeadowPitchBlack ? 0f : 7f;
 
     // ---- Which world ----
-    public static string Mode;                 // "house", "meadow", or null for the title menu (survives scene reloads)
+    public static string Mode;                 // Active world, or null for the title menu (survives scene reloads)
+    static bool launchHandled;
     bool inMenu;
 
     // ---- State ----
@@ -99,6 +100,7 @@ public partial class EchoGame
     /// Footstep sound for where you are: soft grass, or stone / wood.
     AudioClip StepClip(Vector3 foot)
     {
+        if (Mode == RainMode && foot.z > 0) return wetSteps[Random.Range(0,wetSteps.Length)];
         if (Mode == "meadow" && !OnStones(foot) && !InCabin(foot))
             return MeadowSounds.GrassSteps[Random.Range(0, MeadowSounds.GrassSteps.Length)];
         return SoundFx.Footsteps[Random.Range(0, SoundFx.Footsteps.Length)];
@@ -135,6 +137,9 @@ public partial class EchoGame
 
         meadowStartPos = OnGround(2f, 1.2f, 0.1f);
         meadowStartYaw = 180f;
+        var stand = Group("Trail radio",OnGround(1.13f,.24f),0);
+        Cyl(stand,new Vector3(0,.29f,0),new Vector3(.56f,.32f,.56f));
+        SpawnRadio(stand.position+Vector3.up*.714f,24,.3f);
     }
 
     Vector3 meadowStartPos; float meadowStartYaw;
@@ -999,7 +1004,7 @@ public partial class EchoGame
         }
 
         // Wind chimes on the porch (more often when the rain brings wind)
-        if (Time.time >= nextChime)
+        if (Time.time >= nextChime && !LineBusy && reedIndex==0)
         {
             nextChime = Time.time + Random.Range(2.5f, 8f) * (1f - 0.5f * rain);
             float d = Vector3.Distance(chimePos, head.position);

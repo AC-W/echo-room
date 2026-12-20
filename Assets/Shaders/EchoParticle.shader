@@ -10,6 +10,7 @@ Shader "Echo/Particle"
         Pass
         {
             CGPROGRAM
+            float _EchoBlackout;
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
@@ -30,7 +31,7 @@ Shader "Echo/Particle"
             {
                 float d = length(i.uv - 0.5) * 2;
                 float a = saturate(1 - d);
-                a *= a;
+                a *= a * (1 - _EchoBlackout);
                 float g = dot(i.color.rgb, float3(0.299, 0.587, 0.114));   // no colour anywhere: grey
                 return float4(g.xxx * a * i.color.a, 1);
             }
